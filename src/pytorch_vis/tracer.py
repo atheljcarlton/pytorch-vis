@@ -655,6 +655,21 @@ class _VisDispatchMode(TorchDispatchMode):
                         attrs["index_shape"] = list(mapped.shape)
                 except (RuntimeError, TypeError, IndexError, ValueError):
                     pass
+            if (
+                op_full in ("aten.repeat_interleave.self_Tensor", "aten.repeat_interleave.self_int")
+                and not unsafe
+                and in_tensors
+                and out_ids
+                and all(t.numel() <= 2048 for t in in_tensors + out_tensors)
+            ):
+                try:
+                    x = torch.arange(in_tensors[0].numel()).reshape(in_tensors[0].shape)
+                    rep_args = [a.cpu() if isinstance(a, torch.Tensor) else a for a in args[1:]]
+                    mapped = torch.repeat_interleave(x, *rep_args, **kwargs)
+                    if mapped.numel() <= 2048:
+                        attrs["repeat_map"] = mapped.reshape(-1).tolist()
+                except (RuntimeError, TypeError, IndexError, ValueError):
+                    pass
             line, expr = self.session._find_user_line()
             mod_path, mod_type = (
                 self.session._module_stack[-1] if self.session._module_stack else (None, None)

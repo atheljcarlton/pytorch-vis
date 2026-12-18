@@ -182,6 +182,13 @@ def snapshot_tensor(
             ):
                 snap["unknown"] = "sparse structure exceeds budget"
                 return snap
+            if t.layout in (torch.sparse_csr, torch.sparse_csc):
+                snap["compressed"] = {
+                    "format": str(t.layout).removeprefix("torch."),
+                    "major": (t.crow_indices() if t.layout == torch.sparse_csr else t.ccol_indices()).cpu().tolist(),
+                    "minor": (t.col_indices() if t.layout == torch.sparse_csr else t.row_indices()).cpu().tolist(),
+                    "values": encode(t.values().cpu().tolist()),
+                }
             coo = x.to_sparse_coo()
             snap["sparse"] = dict(
                 indices=coo._indices().t().cpu().tolist(),

@@ -125,5 +125,48 @@ assert.equal(L.consumers(br, br.named_tensors.a, 0).matches.length, 4);
 const sample = runs.sample,
   tiled = sample.tensors[sample.named_tensors.y];
 assert.equal(G.value(tiled, 1), null);
-assert(compared > 1000);
+
+// Verify semantic stage animations across intermediate times t < 1
+const addOp = br.ops.find(o => o.op_name === "add");
+const bcastMid = PTVisLayout.buildOpScene(br, addOp.id, 0.25, { scope: "all" });
+assert(bcastMid.instances.some(v => v.ghost), "Expected broadcast ghost expansion at t=0.25");
+
+const attn = runs.attention;
+const smOp = attn.ops.find(o => o.op_name === "_softmax");
+const smMid = PTVisLayout.buildOpScene(attn, smOp.id, 0.5, { scope: "selected" });
+assert(smMid.instances.some(v => v.ghost), "Expected softmax stage aggregator at t=0.5");
+
+const conv = runs.conv2d;
+const cvOp = conv.ops.find(o => o.op_name === "convolution");
+const cvMid = PTVisLayout.buildOpScene(conv, cvOp.id, 0.2, { scope: "selected" });
+assert(cvMid.boxes.some(b => b.minor), "Expected receptive field window highlight box");
+
+const col = runs.collisions;
+const scOp = col.ops.find(o => o.op_name === "scatter_add");
+const scMid = PTVisLayout.buildOpScene(col, scOp.id, 0.5, { scope: "all" });
+assert(scMid.statusNote.includes("write collision"), "Expected write collision note");
+assert(scMid.instances.some(v => v.ghost && v.text === "Σ!"), "Expected collision marker");
+
+// Verify new quant + CSR + repeat_interleave preset
+const qcsr = runs.quant_sparse_csr;
+const csrSnap = qcsr.tensors[qcsr.named_tensors.csr];
+assert.equal(csrSnap.compressed.format, "sparse_csr");
+const repOp = qcsr.ops.find(
+  o => o.op_name === "index_select" || o.op_full === "aten.repeat_interleave.self_Tensor" || o.op_full === "aten.repeat_interleave.self_int"
+);
+assert(repOp && ["map", "index"].includes(repOp.ir.kind));
+
+// Verify extra scalar math, normalization, reductions, and structural ops
+const extras = runs.extras;
+assert(extras.ops.every(o => o.ir && o.ir.kind !== "opaque"), "Expected non-opaque IR for extras ops");
+for (const name of ["glu", "erf", "logsumexp", "atan2", "clamp", "var", "std", "amax", "argmin"]) {
+  const op = extras.ops.find(o => o.op_name === name);
+  assert(op, `Expected op ${name} in extras`);
+  const oid = op.outputs[0];
+  const info = L.inspect(extras, oid, 0);
+  assert(info && info.parents.length > 0, `Expected lineage parents for ${name}`);
+  assert(Number.isFinite(info.calculated), `Expected exact calculation for ${name}`);
+}
+
+assert(compared > 1200);
 console.log("Checked", compared, "numerical results and", seen.size, "overload endpoints across six layouts");

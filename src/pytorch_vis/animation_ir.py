@@ -42,7 +42,7 @@ SOURCE = (
         "_standard_gamma",
     }
 )
-MAP = (ops.SHAPE_VIEW_OPS - {"diag", "as_strided", "repeat_interleave", "broadcast_tensors"}) | {
+MAP = (ops.SHAPE_VIEW_OPS - {"diag", "as_strided", "broadcast_tensors"}) | {
     "slice",
     "select",
     "narrow",
@@ -104,6 +104,11 @@ POINT = (
         "bitwise_xor",
         "quantize_per_tensor",
         "dequantize",
+        "glu",
+        "special_erf",
+        "special_erfc",
+        "lgamma",
+        "digamma",
     }
 ) - {"rrelu", "prelu", "dropout", "native_dropout", "alpha_dropout", "feature_dropout"}
 REDUCE = (ops.REDUCTION_OPS - {"det", "slogdet", "logdet", "linalg_matrix_norm"}) | {
@@ -174,13 +179,22 @@ def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
     n, key, a = op["op_name"], op["op_full"], op["arguments"]
     if not key.startswith("aten.") or not outs:
         return "opaque", "unsupported", "External namespace or no observable tensor result"
-    if n in {"_sparse_coo_tensor_with_dims_and_tensors", "_coalesce", "_to_dense", "_sparse_addmm"}:
+    if n in {
+        "_sparse_coo_tensor_with_dims_and_tensors",
+        "_sparse_csr_tensor_unsafe",
+        "_sparse_compressed_tensor_unsafe",
+        "to_sparse_csr",
+        "to_sparse_csc",
+        "_coalesce",
+        "_to_dense",
+        "_sparse_addmm",
+    }:
         sparse = [t for t in ins + outs if t["layout"] != "strided"]
         if sparse and all(
             t.get("sparse") and all(len(i) == t["rank"] for i in t["sparse"]["indices"])
             for t in sparse
         ):
-            return "sparse", "compositional", "COO structural explanation. Duplicate indices add"
+            return "sparse", "compositional", "Sparse structural explanation. Duplicate indices add"
     if any(t["layout"] != "strided" for t in ins + outs):
         return "opaque", "partial", "Sparse or nested layout. Structure only"
     if any(k.startswith("out") and isinstance(v, dict) for k, v in a.items()):
@@ -191,6 +205,12 @@ def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
         return "opaque", "partial", "Coordinate extraction"
     if n == "narrow" and isinstance(a.get("start"), dict):
         return "opaque", "partial", "Tensor-valued narrow start"
+    if key == "aten.repeat_interleave.Tensor":
+        return "source", "partial", "Observed repeat index expansion"
+    if n == "repeat_interleave":
+        if op["attrs"].get("repeat_map"):
+            return "map", "exact", "Element repetition via observed index map"
+        return "opaque", "partial", "Repeat map unavailable or exceeds budget"
     if n in MAP:
         return "map", "exact", ""
     if n == "fill" and isinstance(a.get("value"), dict):
@@ -232,8 +252,19 @@ def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
         in {
             "cat",
             "stack",
+            "hstack",
+            "vstack",
+            "dstack",
+            "column_stack",
+            "row_stack",
             "split",
             "split_with_sizes",
+            "chunk",
+            "unsafe_chunk",
+            "tensor_split",
+            "hsplit",
+            "vsplit",
+            "dsplit",
             "unbind",
             "unsafe_split",
             "unsafe_split_with_sizes",
@@ -243,6 +274,8 @@ def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
         return "assemble", "exact", ""
     if n in {"max", "min"} and len(ins) == 2:
         return "point", "exact", ""
+    if n == "glu" and len(ins) == 1 and len(outs) == 1:
+        return "point", "exact", "Gated linear unit"
     if (
         n in POINT
         and len(outs) == 1
@@ -270,7 +303,15 @@ def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
         "_log_softmax_backward_data",
     }:
         return "softmax", "compositional", "Conceptual normalization"
-    if n in {"native_layer_norm", "layer_norm", "native_group_norm", "native_batch_norm"}:
+    if n in {
+        "native_layer_norm",
+        "layer_norm",
+        "native_group_norm",
+        "native_batch_norm",
+        "rms_norm",
+        "_rms_norm",
+        "instance_norm",
+    }:
         return "normalize", "compositional", "Conceptual statistics and affine map"
     if n in POOL or n in {"convolution", "_convolution", "conv1d", "conv2d", "conv3d"}:
         return "window", "compositional", "Conceptual receptive field"

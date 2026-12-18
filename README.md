@@ -30,7 +30,7 @@ pytorch-vis examples/demo_api.py
 # Export a self-contained interactive HTML trace
 pytorch-vis examples/demo_api.py --export-html trace.html
 
-# Run any built-in preset directly (26 presets)
+# Run any built-in preset directly (29 presets)
 python examples/explore.py broadcast
 ```
 
@@ -72,7 +72,7 @@ pv.export_html(session, "trace.html")
 | [runner.py](src/pytorch_vis/runner.py), [server.py](src/pytorch_vis/server.py), [serialization.py](src/pytorch_vis/serialization.py) | Line-traced live code runner, FastAPI + WebSocket server, chunked/JSON-safe trace serialization |
 | [webgl_engine.js](src/pytorch_vis/web/webgl_engine.js), [voxel_layout.js](src/pytorch_vis/web/voxel_layout.js) | Dependency-free WebGL2 instanced voxel renderer and recursive N-D geometric layout |
 | [factorization.js](src/pytorch_vis/web/factorization.js), [lineage.js](src/pytorch_vis/web/lineage.js), [inspector.js](src/pytorch_vis/web/inspector.js), [app.js](src/pytorch_vis/web/app.js) | Ordered shape factorization, scalar lineage engine, multi-tab inspector, and IDE controller |
-| [COVERAGE.md](COVERAGE.md), [examples/report.py](examples/report.py) | Observed ATen operator coverage report (104 overloads across 26 presets) and benchmark script |
+| [COVERAGE.md](COVERAGE.md), [examples/report.py](examples/report.py) | Observed ATen operator coverage report (113 overloads across 29 presets) and benchmark script |
 
 ## Tests
 

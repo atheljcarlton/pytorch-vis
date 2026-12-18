@@ -399,3 +399,48 @@ q, r = torch.linalg.qr(a)
 qr = q @ r
 """,
 )
+_example(
+    "rnn_lstm",
+    "LSTM CELL",
+    """
+# Recurrent LSTM cell unrolled over 3 time steps
+cell = nn.LSTMCell(4, 3)
+seq = torch.randn(3, 2, 4)
+h = torch.zeros(2, 3)
+c = torch.zeros(2, 3)
+states = []
+for t in range(3):
+    h, c = cell(seq[t], (h, c))
+    states.append(h)
+out = torch.stack(states, dim=0)
+""",
+)
+_example(
+    "swiglu_rope",
+    "SWIGLU + ROPE",
+    """
+# Modern LLM block: RMS-style norm, RoPE pairs, and SwiGLU gated FFN
+x = torch.randn(1, 4, 6)
+inv_rms = (x.square().mean(-1, keepdim=True) + 1e-5).rsqrt()
+normed = x * inv_rms
+x0, x1 = normed.reshape(1, 4, 3, 2).unbind(-1)
+theta = torch.arange(4.).unsqueeze(-1) * torch.tensor([1.0, 0.3, 0.1])
+rope = torch.stack([x0 * theta.cos() - x1 * theta.sin(), x0 * theta.sin() + x1 * theta.cos()], dim=-1).flatten(2)
+w_gate = torch.randn(6, 8)
+w_up = torch.randn(6, 8)
+gated = F.silu(rope @ w_gate) * (rope @ w_up)
+""",
+)
+_example(
+    "quant_sparse_csr",
+    "QUANT + CSR",
+    """
+# Per-tensor quantization, CSR sparse matrix, and repeat_interleave
+x = torch.tensor([[0.0, 1.5], [-0.75, 2.25]])
+q = torch.quantize_per_tensor(x, 0.25, 0, torch.quint8)
+dq = q.dequantize()
+dense = torch.tensor([[2.0, 0.0, 0.0], [0.0, 0.0, -3.0]])
+csr = dense.to_sparse_csr()
+repeated = x.repeat_interleave(torch.tensor([2, 1]), dim=0)
+""",
+)

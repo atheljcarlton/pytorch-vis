@@ -20,6 +20,13 @@
   const real = v => typeof v === "boolean" ? Number(v) : typeof v === "number" ? v : v === "-inf" ? -Infinity :
     v === "inf" ? Infinity : NaN;
   const sum = xs => xs.reduce((a, b) => a + b, 0);
+  const erfApprox = x => {
+    const sign = x < 0 ? -1 : 1;
+    const ax = Math.abs(x);
+    const t = 1 / (1 + 0.3275911 * ax);
+    const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-ax * ax);
+    return sign * y;
+  };
   const STOP = Symbol("limited");
   const requireIndex = v => {
     if (!Number.isSafeInteger(v)) throw Error("Index not captured");
@@ -345,6 +352,13 @@
           overlap(x);
           break;
         case "map": {
+          if (n === "repeat_interleave" && op.attrs?.repeat_map) {
+            const k = op.attrs.repeat_map[i];
+            const u = coords(k, x.shape);
+            read(x, u);
+            result.formula = "repeat_interleave(" + x.id + "[" + u.join() + "])";
+            break;
+          }
           if (n === "view_as_complex") {
             read(x, [...c, 0], "real");
             read(x, [...c, 1], "imaginary");
@@ -367,7 +381,18 @@
           if (n === "where") {
             const test = read(x, broadcast(c, x.shape), "condition");
             if (test === null) throw Error("Unknown condition");
-            result.formula = "where(" + test + ") → " + fmt(scalar(test ? a.self : a.other));
+            const chosen = scalar(test ? a.self : a.other);
+            result.formula = "where(" + test + ") → " + fmt(chosen);
+            if (typeof chosen === "number") result.calculated = chosen;
+            break;
+          }
+          if (n === "glu") {
+            const k = axis(a.dim ?? -1, x.rank), half = y.shape[k];
+            const u0 = c.slice(), u1 = c.slice();
+            u1[k] += half;
+            const v0 = real(read(x, u0, "linear")), v1 = real(read(x, u1, "gate"));
+            result.formula = fmt(v0) + " × σ(" + fmt(v1) + ")";
+            result.calculated = v0 / (1 + Math.exp(-v1));
             break;
           }
           const vs = ins.map(t => read(t, broadcast(c, t.shape)));
@@ -380,29 +405,42 @@
           };
           const left = fmt(a.self?.tensor ? vs[0] : a.self ?? vs[0]);
           const right = fmt(a.exponent?.tensor ? vs.at(-1) : a.exponent ?? vs[1]);
+          const x0 = real(a.self?.tensor ? vs[0] : a.self ?? vs[0]);
+          const x1 = real(a.exponent?.tensor ? vs.at(-1) : a.exponent?.tensor === undefined && a.exponent != null ? a.exponent : a.other?.tensor ? vs[1] : a.other ?? vs[1]);
           if (n === "addcmul" || n === "addcdiv") {
             const [u, v, w] = vs.map(real);
-            result.formula = fmt(u) + " + " + a.value + " × " + fmt(v) + (n === "addcmul" ? " × " : " ÷ ") + fmt(
-              w);
+            result.formula = fmt(u) + " + " + a.value + " × " + fmt(v) + (n === "addcmul" ? " × " : " ÷ ") + fmt(w);
             result.calculated = u + a.value * (n === "addcmul" ? v * w : v / w);
           } else if (n === "lerp") {
             const weight = a.weight?.tensor ? vs[2] : a.weight;
             result.formula = fmt(vs[0]) + " + " + fmt(weight) + " × (" + fmt(vs[1]) + " − " + fmt(vs[0]) + ")";
             result.calculated = real(vs[0]) + real(weight) * (real(vs[1]) - real(vs[0]));
           } else if (symbols[n] && !a.rounding_mode) {
+            const alpha = a.alpha ?? 1;
             const rhs = n === "pow" ? right : fmt(a.other?.tensor ? vs[1] : a.other);
-            result.formula = left + " " + symbols[n] + " " + ((a.alpha ?? 1) === 1 ? "" : fmt(a.alpha) + " × ") +
-              rhs;
-          } else result.formula = n + "(" + [...vs.map(fmt), ...parameters].join(", ") + ")";
+            result.formula = left + " " + symbols[n] + " " + (alpha === 1 ? "" : fmt(alpha) + " × ") + rhs;
+            if (!ins.some(t => t.dtype.startsWith("complex"))) {
+              if (n === "add") result.calculated = x0 + real(alpha) * x1;
+              else if (n === "sub") result.calculated = x0 - real(alpha) * x1;
+              else if (n === "mul") result.calculated = x0 * x1;
+              else if (n === "div" && x1 !== 0) result.calculated = x0 / x1;
+              else if (n === "pow") result.calculated = Math.pow(x0, x1);
+            }
+          } else {
+            result.formula = n + "(" + [...vs.map(fmt), ...parameters].join(", ") + ")";
+            const cVal = evalScalarPoint(n, a, vs, x0, x1, ins);
+            if (cVal && typeof cVal === "object") result.complex = cVal;
+            else if (typeof cVal === "boolean" || (typeof cVal === "number" && Number.isFinite(cVal))) result.calculated = cVal;
+          }
           break;
         }
         case "assemble": {
           const u = c.slice();
-          if (n === "cat") {
-            const k = axis(a.dim, c.length);
+          if (n === "cat" || n === "hstack" || n === "vstack" || n === "dstack" || n === "column_stack" || n === "row_stack") {
+            const k = n === "cat" ? axis(a.dim, c.length) : n === "hstack" ? (ins[0].rank === 1 ? 0 : 1) : n === "dstack" ? 2 : 0;
             let j = 0;
-            while (ins[j].numel === 0 || u[k] >= ins[j].shape[k]) {
-              if (ins[j].numel) u[k] -= ins[j].shape[k];
+            while (j < ins.length - 1 && (ins[j].numel === 0 || (u[k] ?? 0) >= (ins[j].shape[k] ?? 1))) {
+              if (ins[j].numel) u[k] -= (ins[j].shape[k] ?? 1);
               j++;
             }
             read(ins[j], u);
@@ -412,8 +450,9 @@
           } else if (n === "unbind") {
             u.splice(d, 0, output);
             read(x, u);
-          } else if (n.includes("split")) {
-            u[d] += sum(op.outputs.slice(0, output).map(k => T[k].shape[d]));
+          } else if (n.includes("split") || n.includes("chunk")) {
+            const k = n === "hsplit" ? (x.rank === 1 ? 0 : 1) : n === "vsplit" ? 0 : n === "dsplit" ? 2 : d;
+            u[k] += sum(op.outputs.slice(0, output).map(id2 => T[id2].shape[k]));
             read(x, u);
           } else {
             const pad = a.pad ?? a.padding;
@@ -643,16 +682,31 @@
     if (kind === "normalize") {
       const group = n === "native_group_norm",
         batch = n === "native_batch_norm",
+        rms = n.includes("rms_norm"),
+        inst = n === "instance_norm",
         norm = a.normalized_shape;
-      const axes = batch ? range(r).filter(k => k !== 1) : group ? range(r).slice(1) : range(r).slice(-norm
-        .length);
+      const axes = batch ? range(r).filter(k => k !== 1) : (group || inst) ? range(r).slice(1) : range(r).slice(-(norm?.length ?? 1));
       result.formula = n + " · axes [" + axes.join() + "]";
       const channel = batch ? (output ? c[0] : c[1]) : c[1];
       const width = group ? x.shape[1] / a.group : 0;
       const g = group ? (output ? c[1] : Math.floor(channel / width)) : 0;
       const base = batch ? range(r).map(k => k === 1 ? channel : 0) : group ? [c[0], ...Array(r - 1).fill(0)] : c
         .slice();
-      let mean, inv;
+      let mean = 0, inv;
+      if (rms) {
+        const vs = [];
+        each(axes.map(k => x.shape[k]), u => {
+          const v = base.slice();
+          axes.forEach((k, j) => v[k] = u[j]);
+          vs.push(real(read(x, v)));
+        });
+        const msq = sum(vs.map(v => v * v)) / vs.length;
+        inv = 1 / Math.sqrt(msq + (a.eps ?? 1e-5));
+        step("rms² " + fmt(msq) + " · reciprocal rms " + fmt(inv));
+        const weight = ref(a.weight) ? real(read(ref(a.weight), c.slice(-(norm?.length ?? 1)), "scale")) : 1;
+        result.calculated = real(value(x, i)) * inv * weight;
+        return;
+      }
       if (batch && !a.training) {
         mean = real(read(ref(a.running_mean), [channel], "running mean"));
         inv = 1 / Math.sqrt(real(read(ref(a.running_var), [channel], "running variance")) + a.eps);
@@ -749,14 +803,170 @@
       step("reuse denominator across axis " + d);
       result.calculated = log ? input - m - Math.log(den) : Math.exp(input - m) / den;
       step(log ? "shifted − log(sum)" : "exp(shifted) ÷ sum");
-    } else if (["sum", "mean", "prod", "cumsum", "cumprod"].includes(n) || loss && n !== "smooth_l1_loss") {
+    } else if (["sum", "mean", "prod", "cumsum", "cumprod", "nansum", "nanmean"].includes(n) || loss && n !== "smooth_l1_loss") {
       const mul = n.includes("prod");
+      const clean = n.startsWith("nan") ? vs.filter(v => !Number.isNaN(v)) : vs;
       let acc = mul ? 1 : 0;
-      for (const v of vs) {
+      for (const v of clean) {
         acc = mul ? acc * v : acc + v;
         step("partial " + fmt(acc));
       }
-      result.calculated = n === "mean" || loss && a.reduction === 1 ? acc / vs.length : acc;
+      result.calculated = (n === "mean" || n === "nanmean" || (loss && a.reduction === 1)) ? acc / Math.max(1, clean.length) : acc;
+    } else if (["amax", "amin", "max", "min", "cummax", "cummin", "argmax", "argmin"].includes(n)) {
+      const isMin = n.includes("min");
+      let best = isMin ? Infinity : -Infinity, bestIdx = 0;
+      vs.forEach((v, idx) => {
+        if (isMin ? v < best : v > best) { best = v; bestIdx = idx; }
+      });
+      if (vs.length) {
+        step((isMin ? "min " : "max ") + fmt(best) + " at " + bestIdx);
+        if (!output) result.calculated = (n === "argmax" || n === "argmin") ? bestIdx : best;
+      }
+    } else if (["var", "std", "var_mean", "std_mean"].includes(n) && vs.length) {
+      const m = sum(vs) / vs.length;
+      const corr = a.correction ?? (a.unbiased === false ? 0 : 1);
+      const v = sum(vs.map(x0 => (x0 - m) ** 2)) / Math.max(1, vs.length - corr);
+      step("mean " + fmt(m) + " · var " + fmt(v));
+      if (!output) result.calculated = n.startsWith("std") ? Math.sqrt(v) : v;
+      else if (output === 1) result.calculated = m;
+    } else if ((n === "norm" || n === "linalg_vector_norm") && vs.length) {
+      const p = real(a.ord ?? a.p ?? 2);
+      result.calculated = p === Infinity ? Math.max(...vs.map(Math.abs)) : p === -Infinity ? Math.min(...vs.map(Math.abs)) : p === 0 ? vs.filter(v => v !== 0).length : Math.pow(sum(vs.map(v => Math.pow(Math.abs(v), p))), 1 / p);
+    } else if (n === "logsumexp" || n === "logcumsumexp") {
+      if (vs.length) {
+        const m = Math.max(...vs);
+        result.calculated = m + Math.log(sum(vs.map(v => Math.exp(v - m))));
+      }
+    } else if (n === "count_nonzero") {
+      result.calculated = vs.filter(v => v !== 0).length;
+    }
+  }
+
+  function evalScalarPoint(n, a, vs, x0, x1, ins) {
+    if (ins.some(t => t.dtype.startsWith("complex"))) {
+      if (n === "real") return vs[0]?.re;
+      if (n === "imag") return vs[0]?.im;
+      if (n === "abs") return vs[0] && Math.hypot(vs[0].re, vs[0].im);
+      if (n === "angle") return vs[0] && Math.atan2(vs[0].im, vs[0].re);
+      if (n === "_conj" || n === "conj") return vs[0] && { re: vs[0].re, im: -vs[0].im };
+      return null;
+    }
+    switch (n) {
+      case "complex": return { re: x0, im: x1 };
+      case "polar": return { re: x0 * Math.cos(x1), im: x0 * Math.sin(x1) };
+      case "div": case "true_divide":
+        return a.rounding_mode === "floor" ? Math.floor(x0 / x1) : a.rounding_mode === "trunc" ? Math.trunc(x0 / x1) : x0 / x1;
+      case "eq": return x0 === x1;
+      case "ne": return x0 !== x1;
+      case "lt": return x0 < x1;
+      case "le": return x0 <= x1;
+      case "gt": return x0 > x1;
+      case "ge": return x0 >= x1;
+      case "logical_and": return Boolean(x0 && x1);
+      case "logical_or": return Boolean(x0 || x1);
+      case "logical_xor": return Boolean(x0) !== Boolean(x1);
+      case "logical_not": return !x0;
+      case "bitwise_and": return (x0 | 0) & (x1 | 0);
+      case "bitwise_or": return (x0 | 0) | (x1 | 0);
+      case "bitwise_xor": return (x0 | 0) ^ (x1 | 0);
+      case "bitwise_not": return typeof vs[0] === "boolean" ? !vs[0] : ~(x0 | 0);
+      case "bitwise_left_shift": return (x0 | 0) << (x1 | 0);
+      case "bitwise_right_shift": return (x0 | 0) >> (x1 | 0);
+      case "isnan": return Number.isNaN(x0);
+      case "isinf": return x0 === Infinity || x0 === -Infinity;
+      case "isfinite": return Number.isFinite(x0);
+      case "rsub": return x1 - real(a.alpha ?? 1) * x0;
+      case "floor_divide": return Math.floor(x0 / x1);
+      case "remainder": return ((x0 % x1) + x1) % x1;
+      case "fmod": return x0 % x1;
+      case "neg": case "negative": return -x0;
+      case "positive": return x0;
+      case "abs": return Math.abs(x0);
+      case "sign": case "sgn": return Math.sign(x0);
+      case "reciprocal": return 1 / x0;
+      case "square": return x0 * x0;
+      case "sqrt": return Math.sqrt(x0);
+      case "rsqrt": return 1 / Math.sqrt(x0);
+      case "exp": return Math.exp(x0);
+      case "exp2": return Math.pow(2, x0);
+      case "expm1": return Math.expm1(x0);
+      case "log": return Math.log(x0);
+      case "log2": return Math.log2(x0);
+      case "log10": return Math.log10(x0);
+      case "log1p": return Math.log1p(x0);
+      case "sin": return Math.sin(x0);
+      case "cos": return Math.cos(x0);
+      case "tan": return Math.tan(x0);
+      case "asin": return Math.asin(x0);
+      case "acos": return Math.acos(x0);
+      case "atan": return Math.atan(x0);
+      case "atan2": return Math.atan2(x0, x1);
+      case "hypot": return Math.hypot(x0, x1);
+      case "sinh": return Math.sinh(x0);
+      case "cosh": return Math.cosh(x0);
+      case "tanh": return Math.tanh(x0);
+      case "asinh": return Math.asinh(x0);
+      case "acosh": return Math.acosh(x0);
+      case "atanh": return Math.atanh(x0);
+      case "floor": return Math.floor(x0);
+      case "ceil": return Math.ceil(x0);
+      case "round": return Math.round(x0);
+      case "trunc": return Math.trunc(x0);
+      case "frac": return x0 - Math.trunc(x0);
+      case "deg2rad": return x0 * (Math.PI / 180);
+      case "rad2deg": return x0 * (180 / Math.PI);
+      case "erf": case "special_erf": return erfApprox(x0);
+      case "erfc": case "special_erfc": return 1 - erfApprox(x0);
+      case "sinc": return x0 === 0 ? 1 : Math.sin(Math.PI * x0) / (Math.PI * x0);
+      case "maximum": case "fmax": return Math.max(x0, x1);
+      case "minimum": case "fmin": return Math.min(x0, x1);
+      case "copysign": return Math.abs(x0) * (x1 < 0 ? -1 : 1);
+      case "logaddexp": return Math.max(x0, x1) + Math.log1p(Math.exp(-Math.abs(x0 - x1)));
+      case "logaddexp2": return Math.max(x0, x1) + Math.log2(1 + Math.pow(2, -Math.abs(x0 - x1)));
+      case "clamp": case "clip": {
+        const lo = a.min != null ? real(a.min) : -Infinity;
+        const hi = a.max != null ? real(a.max) : Infinity;
+        return Math.min(hi, Math.max(lo, x0));
+      }
+      case "clamp_min": return Math.max(real(a.min), x0);
+      case "clamp_max": return Math.min(real(a.max), x0);
+      case "relu": return Math.max(0, x0);
+      case "relu6": return Math.min(6, Math.max(0, x0));
+      case "leaky_relu": return x0 > 0 ? x0 : x0 * real(a.negative_slope ?? 0.01);
+      case "elu": {
+        const al = real(a.alpha ?? 1), sc = real(a.scale ?? 1), isc = real(a.input_scale ?? 1);
+        return x0 > 0 ? sc * x0 : sc * al * Math.expm1(x0 * isc);
+      }
+      case "celu": {
+        const al = real(a.alpha ?? 1);
+        return Math.max(0, x0) + Math.min(0, al * Math.expm1(x0 / al));
+      }
+      case "selu": return 1.0507009873554805 * (x0 > 0 ? x0 : 1.6732632423543773 * Math.expm1(x0));
+      case "sigmoid": return 1 / (1 + Math.exp(-x0));
+      case "hardsigmoid": return Math.min(1, Math.max(0, x0 / 6 + 0.5));
+      case "hardswish": return x0 <= -3 ? 0 : x0 >= 3 ? x0 : x0 * (x0 + 3) / 6;
+      case "hardtanh": return Math.min(real(a.max_val ?? 1), Math.max(real(a.min_val ?? -1), x0));
+      case "silu": return x0 / (1 + Math.exp(-x0));
+      case "gelu":
+        if (a.approximate === "tanh") {
+          return 0.5 * x0 * (1 + Math.tanh(Math.sqrt(2 / Math.PI) * (x0 + 0.044715 * x0 * x0 * x0)));
+        }
+        return 0.5 * x0 * (1 + erfApprox(x0 / Math.SQRT2));
+      case "mish": return x0 * Math.tanh(Math.log1p(Math.exp(x0)));
+      case "softplus": {
+        const beta = real(a.beta ?? 1), thr = real(a.threshold ?? 20);
+        return x0 * beta > thr ? x0 : Math.log1p(Math.exp(beta * x0)) / beta;
+      }
+      case "softsign": return x0 / (1 + Math.abs(x0));
+      case "threshold": return x0 > real(a.threshold ?? 0) ? x0 : real(a.value ?? 0);
+      case "tanh_backward": return x0 * (1 - x1 * x1);
+      case "sigmoid_backward": return x0 * x1 * (1 - x1);
+      case "threshold_backward": return x1 > real(a.threshold ?? 0) ? x0 : 0;
+      case "silu_backward": {
+        const s = 1 / (1 + Math.exp(-x1));
+        return x0 * s * (1 + x1 * (1 - s));
+      }
+      default: return null;
     }
   }
 

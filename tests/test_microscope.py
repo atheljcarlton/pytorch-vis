@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import torch
+import torch.nn.functional as F
 from fastapi.testclient import TestClient
 
 import pytorch_vis as pv
@@ -216,6 +217,29 @@ def test_viewer_against_pytorch(tmp_path):
             idx = torch.randint(shape[-1], shape)
             x.gather(-1, idx)
         runs[str(j)] = session.to_dict()
+    with pv.trace() as extras:
+        v = torch.linspace(-2.0, 2.0, 12, dtype=torch.float64).reshape(3, 4)
+        F.gelu(v)
+        F.silu(v)
+        F.elu(v)
+        F.mish(v)
+        F.softplus(v)
+        F.glu(v, dim=-1)
+        torch.erf(v)
+        torch.atan2(v, v + 1.0)
+        v.clamp(-1.0, 1.0)
+        v.var(-1)
+        v.std(-1)
+        v.norm(dim=-1)
+        v.logsumexp(-1)
+        v.amax(-1)
+        v.argmin(-1)
+        F.rms_norm(v, (4,))
+        v.repeat_interleave(2, dim=0)
+        v.chunk(2, dim=-1)
+        torch.hstack([v, v])
+        torch.vstack([v, v])
+    runs["extras"] = extras.to_dict()
     medium = pv.run_live_code("x=torch.arange(100).reshape(10,10)\ny=x.t()", max_elements=10)
     runs["sample"] = medium["trace"]
     path = tmp_path / "runs.json"

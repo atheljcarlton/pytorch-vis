@@ -459,6 +459,7 @@
     if (config.shape) plan = resolveVisualPlan(config.perm.map(d => custom[d]), "nested");
     if (options.view === "matrix") plan = resolveVisualPlan([G.product(shape.slice(0, -1)), shape.at(-1) ?? 1],
       "nested");
+    if (options.view === "attention") plan = resolveVisualPlan(shape, "grid_x");
     if (options.view === "vector") plan = resolveVisualPlan([tensor.numel], "nested");
     const items = [],
       limit = options.limit ?? 4096;
@@ -706,13 +707,21 @@
         });
       }
     }
+    const writeCounts = new Map();
+    for (const l of links) {
+      writeCounts.set(l.j, (writeCounts.get(l.j) ?? 0) + 1);
+    }
+    const collisions = new Set([...writeCounts.entries()].filter(([, cnt]) => cnt > 1).map(([j]) => j));
     if (kind === "opaque") pathNote = "Observed tensors only";
     else if (opts.view === "storage") pathNote = "Sorted slots · aliases stacked";
     else if (opts.view === "gradient") pathNote = links.length ? "Observed gradient" : "No matching gradient";
+    else if (op?.writes?.length) pathNote = (pathNote ? pathNote + " · " : "") + "in-place write";
+    else if (op?.ir?.aliases?.length) pathNote = (pathNote ? pathNote + " · " : "") + "zero-copy alias";
     return {
       boxes,
       base,
       links,
+      collisions,
       limited,
       capped,
       hidden,
@@ -733,9 +742,10 @@
       ...prepare(trace, opIndex, opts)
     });
     const {
-      boxes,
+      boxes: baseBoxes,
       base,
       links,
+      collisions,
       limited,
       capped,
       hidden,
@@ -745,7 +755,8 @@
       op,
       pathNote
     } = cache.get(trace);
-    const instances = base.map(v => ({
+    const boxes = baseBoxes.slice(),
+      instances = base.map(v => ({
         ...v,
         pos: v.pos.slice()
       })),
@@ -754,6 +765,8 @@
       stages = op?.ir?.stages ?? ["observed tensors"];
     const stage = Math.min(stages.length - 1, Math.floor(t * stages.length));
     const active = op && !focus && kind !== "opaque";
+    const fxActive = active && t > .02 && t < .95;
+
     if (active)
       for (const j of out) {
         const v = instances[j],
@@ -761,6 +774,76 @@
         v.alpha = .28 + .72 * reveal;
         v.scale = Array(3).fill(.7 + .3 * reveal);
       }
+
+    // Broadcast ghost expansion along singleton/missing dims before elementwise fusion
+    if (fxActive && (op.attrs?.broadcast?.has_broadcast || op.op_name === "expand") && t < .72) {
+      const bcastU = easeInOutCubic(smoothstep(.04, .48, t));
+      const fade = 1 - smoothstep(.5, .72, t);
+      const seenBcast = new Set();
+      for (const link of links) {
+        const src = instances[link.k], dst = instances[link.j];
+        const keyB = link.k + ">" + link.j;
+        if (seenBcast.has(keyB)) continue;
+        seenBcast.add(keyB);
+        if (instances.length < base.length + 96) {
+          instances.push({
+            ...src,
+            tensorId: "__stage_fx__",
+            ghost: true,
+            pos: src.pos.map((v, m) => lerp(v, dst.pos[m], bcastU * .58)),
+            color: dimColor,
+            alpha: .36 * fade,
+            scale: [.82, .82, .82],
+            highlight: .35
+          });
+        }
+      }
+    }
+
+    // Receptive field wireframe box for window (conv/pool) ops
+    if (fxActive && kind === "window" && links.length) {
+      const wMin = [Infinity, Infinity, Infinity], wMax = [-Infinity, -Infinity, -Infinity];
+      let hasWin = false;
+      for (const link of links) {
+        if (["input", "winner", "candidate"].includes(link.role)) {
+          hasWin = true;
+          const p = instances[link.k].pos;
+          for (let m = 0; m < 3; m++) {
+            wMin[m] = Math.min(wMin[m], p[m] - .58);
+            wMax[m] = Math.max(wMax[m], p[m] + .58);
+          }
+        }
+      }
+      if (hasWin) boxes.push({ min: wMin, max: wMax, color: gold, minor: true });
+    }
+
+    // Intermediate aggregator hub for softmax (exp/sum/broadcast) & normalize (mean/var/scale)
+    let hubPos = null;
+    if (fxActive && ["softmax", "normalize"].includes(kind) && stage >= 1 && stage < stages.length - 1 && links.length) {
+      const acc = [0, 0, 0];
+      let n = 0;
+      for (const link of links) {
+        const s = instances[link.k].pos, d = instances[link.j].pos;
+        for (let m = 0; m < 3; m++) acc[m] += (s[m] + d[m]) * .5;
+        n++;
+      }
+      hubPos = acc.map((v, m) => v / n + (m === 1 ? .85 : 0));
+      instances.push({
+        tensorId: "__stage_fx__",
+        tensorName: op.op_name + " (" + stages[stage] + ")",
+        flatIdx: 0,
+        shape: [1],
+        ghost: true,
+        pos: hubPos,
+        color: [1, .3, .6],
+        alpha: .9,
+        scale: [.65, .65, .65],
+        highlight: .85,
+        value: stage + 1,
+        text: stages[stage]
+      });
+    }
+
     for (const link of links) {
       const {
         k,
@@ -783,24 +866,48 @@
         if (role.startsWith("value") && stage < 3) pulse = 0;
         if (!role.startsWith("value") && stage >= 3) pulse *= .2;
       }
+      if (["order", "window"].includes(kind)) {
+        if (role === "winner") {
+          pulse = 1;
+          src.scale = [1.14, 1.14, 1.14];
+        } else if (role === "candidate") {
+          pulse *= .22;
+          if (fxActive) src.alpha = .38;
+        }
+      }
       if (move) {
         dst.pos = dst.pos.map((v, m) => lerp(src.pos[m], v, u));
         dst.alpha = .35 + .65 * u;
         dst.scale = [1, 1, 1];
       }
-      const color = role === "gradient" ? [1, .3, .6] : role.includes("index") || role === "mask" ? [.8, .5, 1] :
-        gold;
-      if (beams.length < 160) beams.push({
-        from: src.pos,
-        to: dst.pos,
-        color,
-        alpha: .12 + .85 * pulse
-      });
+      const isCollision = collisions.has(j);
+      const color = role === "gradient" ? [1, .3, .6] : isCollision ? [1, .28, .58] :
+        role.includes("index") || role === "mask" || role === "condition" ? [.8, .5, 1] :
+        role === "winner" ? [1, .84, .2] : gold;
+      if (beams.length < 160) {
+        if (hubPos) {
+          beams.push({ from: src.pos, to: hubPos, color: dimColor, alpha: .18 + .7 * pulse });
+          beams.push({ from: hubPos, to: dst.pos, color: [1, .3, .6], alpha: .18 + .7 * pulse });
+        } else {
+          beams.push({
+            from: src.pos,
+            to: dst.pos,
+            color,
+            alpha: .12 + .85 * pulse
+          });
+        }
+      }
       src.highlight = Math.max(src.highlight, pulse * .72);
-      if (!move && pulse > .4 && t > .05 && t < .94 && instances.length < base.length + 64) {
-        const pos = src.pos.map((v, m) => lerp(v, dst.pos[m], u));
+      if (fxActive && isCollision && stage === 1) {
+        dst.highlight = Math.max(dst.highlight, .92);
+      }
+      if (!move && pulse > .4 && fxActive && instances.length < base.length + 64) {
+        const pos = hubPos
+          ? (u < .5 ? src.pos.map((v, m) => lerp(v, hubPos[m], u * 2)) : hubPos.map((v, m) => lerp(v, dst.pos[m], (u - .5) * 2)))
+          : src.pos.map((v, m) => lerp(v, dst.pos[m], u));
         instances.push({
           ...src,
+          tensorId: "__stage_fx__",
           ghost: true,
           pos,
           color,
@@ -809,6 +916,30 @@
         });
       }
     }
+
+    // Highlight write collision targets explicitly
+    if (fxActive && collisions.size) {
+      for (const j of collisions) {
+        const dst = instances[j];
+        if (instances.length < base.length + 96) {
+          instances.push({
+            tensorId: "__stage_fx__",
+            tensorName: "write collision",
+            flatIdx: dst.flatIdx,
+            shape: dst.shape,
+            ghost: true,
+            pos: [dst.pos[0], dst.pos[1] + .72, dst.pos[2]],
+            color: [1, .28, .58],
+            alpha: .85,
+            scale: [.42, .42, .42],
+            highlight: .95,
+            value: dst.value,
+            text: "Σ!"
+          });
+        }
+      }
+    }
+
     return {
       instances,
       boxes,
@@ -816,8 +947,12 @@
       stage,
       pathNote,
       statusNote: [
-        focus ? opts.view : op ? stages[stage] : "overview", op?.ir?.level, limited ? "sample / LOD" : "",
-        hidden ? hidden + " tensors off page" : "", capped || links.length > 160 ? "paths limited" : ""
+        focus ? opts.view : op ? `${stages[stage]} (${stage + 1}/${stages.length})` : "overview",
+        op?.ir?.level,
+        collisions.size ? `${collisions.size} write collision${collisions.size > 1 ? "s" : ""}` : "",
+        limited ? "sample / LOD" : "",
+        hidden ? hidden + " tensors off page" : "",
+        capped || links.length > 160 ? "paths limited" : ""
       ].filter(Boolean).join(" · ")
     };
   }

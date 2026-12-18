@@ -234,6 +234,7 @@
         "warning");
       if (t.unknown) line(info, t.unknown, "warning");
       if (t.sparse) line(info, "Implicit zeros · stored COO " + JSON.stringify(t.sparse).slice(0, 1200));
+      if (t.compressed) line(info, t.compressed.format + " major " + JSON.stringify(t.compressed.major) + " minor " + JSON.stringify(t.compressed.minor));
       if (!t.numel) {
         s.explanation = null;
         line(info, "No logical elements");
@@ -304,7 +305,7 @@
       const formula = card(root, (op?.op_full ?? "Origin") + " · " + dep.level);
       line(formula, dep.formula, "formula");
       if (dep.note) line(formula, dep.note, "notice");
-      if (Number.isFinite(dep.calculated)) line(formula, "Conceptual result ≈ " + format(dep.calculated));
+      if (Number.isFinite(dep.calculated) || typeof dep.calculated === "boolean") line(formula, "Conceptual result ≈ " + format(dep.calculated));
       if (dep.steps.length) {
         const block = line(formula, null, "steps");
         dep.steps.forEach((v, k) => line(block, (k + 1) + "  " + v));
@@ -334,12 +335,27 @@
             "]");
         }
       }
+      const erfApprox = v => {
+        const s = v < 0 ? -1 : 1, ax = Math.abs(v), k = 1 / (1 + 0.3275911 * ax);
+        return s * (1 - (((((1.061405429 * k - 1.453152027) * k) + 1.421413741) * k - 0.284496736) * k + 0.254829592) * k * Math.exp(-ax * ax));
+      };
       const fn = {
         relu: v => Math.max(0, v),
+        relu6: v => Math.min(6, Math.max(0, v)),
         sigmoid: v => 1 / (1 + Math.exp(-v)),
+        hardsigmoid: v => Math.min(1, Math.max(0, v / 6 + 0.5)),
+        hardswish: v => v <= -3 ? 0 : v >= 3 ? v : v * (v + 3) / 6,
+        hardtanh: v => Math.min(1, Math.max(-1, v)),
         silu: v => v / (1 + Math.exp(-v)),
+        gelu: v => 0.5 * v * (1 + erfApprox(v / Math.SQRT2)),
+        elu: v => v > 0 ? v : Math.expm1(v),
+        celu: v => Math.max(0, v) + Math.min(0, Math.expm1(v)),
+        selu: v => 1.050700987 * (v > 0 ? v : 1.673263242 * Math.expm1(v)),
+        mish: v => v * Math.tanh(Math.log1p(Math.exp(v))),
+        softplus: v => Math.log1p(Math.exp(v)),
+        softsign: v => v / (1 + Math.abs(v)),
         tanh: Math.tanh,
-        leaky_relu: v => Math.max(v, 0) + Math.min(v, 0) * op.arguments.negative_slope
+        leaky_relu: v => Math.max(v, 0) + Math.min(v, 0) * (op.arguments.negative_slope ?? 0.01)
       } [op?.op_name];
       if (fn) {
         const canvas = node(formula, "canvas");
