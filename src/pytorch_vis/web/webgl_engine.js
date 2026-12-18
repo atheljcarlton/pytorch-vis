@@ -610,10 +610,46 @@
         pushLine([x1,y1,z0],[x1,y1,z1],r,g,b,al); pushLine([x0,y1,z0],[x0,y1,z1],r,g,b,al);
       }
 
-      // Active operation beams (matmul contraction / broadcast / conv)
+      // Active operation beams (matmul contraction / broadcast / conv) with optional Bezier arc & arrowhead
       for (const beam of this.scene.beams || []) {
         const [r, g, b] = beam.color || [1, 0.7, 0];
-        pushLine(beam.from, beam.to, r, g, b, beam.alpha ?? 0.7);
+        const al = beam.alpha ?? 0.7;
+        const a = beam.from, dest = beam.to, via = beam.via;
+        let prev = a, prevSeg = a;
+        if (via) {
+          const segs = 6;
+          for (let s = 1; s <= segs; s++) {
+            const u = s / segs, v = 1 - u;
+            const pt = [
+              v * v * a[0] + 2 * v * u * via[0] + u * u * dest[0],
+              v * v * a[1] + 2 * v * u * via[1] + u * u * dest[1],
+              v * v * a[2] + 2 * v * u * via[2] + u * u * dest[2],
+            ];
+            pushLine(prev, pt, r, g, b, al);
+            prevSeg = prev;
+            prev = pt;
+          }
+        } else {
+          pushLine(a, dest, r, g, b, al);
+        }
+        if (beam.arrow) {
+          const dx = dest[0] - prevSeg[0], dy = dest[1] - prevSeg[1], dz = dest[2] - prevSeg[2];
+          const len = Math.hypot(dx, dy, dz);
+          if (len > 0.15) {
+            const ux = dx / len, uy = dy / len, uz = dz / len;
+            // Perpendicular basis vector for crisp 3D chevron head
+            let px = -uz, py = 0, pz = ux;
+            let plen = Math.hypot(px, py, pz);
+            if (plen < 0.05) { px = 0; py = 1; pz = 0; plen = 1; }
+            px /= plen; py /= plen; pz /= plen;
+            const tip = [dest[0] - ux * 0.18, dest[1] - uy * 0.18, dest[2] - uz * 0.18];
+            const hLen = Math.min(0.28, len * 0.25), hWid = hLen * 0.55;
+            const w1 = [tip[0] - ux * hLen + px * hWid, tip[1] - uy * hLen + py * hWid, tip[2] - uz * hLen + pz * hWid];
+            const w2 = [tip[0] - ux * hLen - px * hWid, tip[1] - uy * hLen - py * hWid, tip[2] - uz * hLen - pz * hWid];
+            pushLine(tip, w1, r, g, b, Math.min(1, al + 0.15));
+            pushLine(tip, w2, r, g, b, Math.min(1, al + 0.15));
+          }
+        }
       }
 
       const vCount = verts.length / 7;
@@ -726,41 +762,95 @@
 
       const insts = this.scene.instances || [];
 
-      // 1. Crisp numeric value labels on close/small tensors (front-to-back occlusion culled)
-      if (this.showValues && insts.length > 0 && insts.length <= 420) {
+      // 1. Crisp numeric value labels & compute badges (badges always draw even on large tensors)
+      if (this.showValues && insts.length > 0) {
         ctx.font = 'bold 10px "Courier New", Consolas, monospace';
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
+        const drawRegular = insts.length <= 420;
         const projected = [];
         for (let i = 0; i < insts.length; i++) {
           const v = insts[i];
-          if ((v.alpha ?? 1) < 0.25) continue;
+          const isBadge = Boolean(v.badge || v.showText);
+          if (!drawRegular && !isBadge) continue;
+          if ((v.alpha ?? 1) < 0.25 && !isBadge) continue;
+          if (v.ghost && !isBadge) continue;
           const p = projectPoint(v.pos, vp, cw, ch);
           if (!p) continue;
-          const approxSize = (ch * .9 / Math.max(this.ortho?this.cam.dist:p.w, 1)) * (v.scale[0] ?? 1);
-          if (approxSize < 16) continue;
-          projected.push({ v, p, rad: approxSize * 0.42 });
+          const approxSize = (ch * .9 / Math.max(this.ortho ? this.cam.dist : p.w, 1)) * (v.scale[0] ?? 1);
+          if (approxSize < (isBadge ? 6 : 16)) continue;
+          projected.push({ v, p, rad: approxSize * 0.42, isBadge });
         }
-        projected.sort((a, b) => a.p.depth - b.p.depth);
+        projected.sort((a, b) => (b.isBadge - a.isBadge) || (a.p.depth - b.p.depth));
         const placed = [];
         for (const item of projected) {
-          const { v, p, rad } = item;
-          let occluded = false;
-          for (const prev of placed) {
-            if (Math.abs(p.x - prev.x) < prev.rad * 1.15 && Math.abs(p.y - prev.y) < prev.rad * 1.15) {
-              occluded = true;
-              break;
+          const { v, p, rad, isBadge } = item;
+          if (!isBadge) {
+            let occluded = false;
+            for (const prev of placed) {
+              if (Math.abs(p.x - prev.x) < prev.rad * 1.15 && Math.abs(p.y - prev.y) < prev.rad * 1.15) {
+                occluded = true;
+                break;
+              }
             }
+            if (occluded) continue;
+            placed.push({ x: p.x, y: p.y, rad });
           }
-          if (occluded) continue;
-          placed.push({ x: p.x, y: p.y, rad });
 
-          const txt = v.text??"?";
-          if (txt.length*6>rad*2.4 || v.ghost) continue;
+          const txt = v.badge ?? v.text ?? "?";
+          if (!isBadge && txt.length * 6 > rad * 2.4) continue;
+          if (isBadge) {
+            const bw = ctx.measureText(txt).width + 10;
+            const bh = 15;
+            const [cr, cg, cb] = v.color || [1, 0.75, 0.2];
+            ctx.fillStyle = "rgba(9, 12, 20, 0.92)";
+            ctx.fillRect(Math.round(p.x - bw * 0.5), Math.round(p.y - bh * 0.5), bw, bh);
+            ctx.strokeStyle = `rgba(${Math.round(cr * 255)}, ${Math.round(cg * 255)}, ${Math.round(cb * 255)}, 0.9)`;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(Math.round(p.x - bw * 0.5) + 0.5, Math.round(p.y - bh * 0.5) + 0.5, bw - 1, bh - 1);
+            ctx.fillStyle = "#f6fbff";
+            ctx.fillText(txt, p.x, p.y);
+            continue;
+          }
           ctx.fillStyle = "rgba(6, 8, 14, 0.78)";
           ctx.fillText(txt, p.x + 1, p.y + 1);
           ctx.fillStyle = (v.alpha ?? 1) < 0.85 ? "rgba(180, 245, 255, 0.9)" : "#f3f6ff";
           ctx.fillText(txt, p.x, p.y);
+        }
+      }
+
+      // 1b. Floating operation equation & stage annotations in the 3D compute zone
+      if (this.showLabels && (this.scene.annotations || []).length) {
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        for (const ann of this.scene.annotations) {
+          const p = projectPoint(ann.pos, vp, cw, ch);
+          if (!p) continue;
+          ctx.font = 'bold 11px "Courier New", Consolas, monospace';
+          const title = ann.title || "";
+          const sub = ann.sub || "";
+          const w1 = ctx.measureText(title).width;
+          ctx.font = '10px "Courier New", Consolas, monospace';
+          const w2 = sub ? ctx.measureText(sub).width : 0;
+          const bw = Math.max(w1, w2) + 14;
+          const bh = sub ? 28 : 17;
+          const bx = Math.round(p.x - bw * 0.5);
+          const by = Math.round(p.y - bh * 0.5);
+          const [r, g, b] = ann.color || [1.0, 0.72, 0.14];
+          const hex = `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
+          ctx.fillStyle = "rgba(8, 11, 19, 0.92)";
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.strokeStyle = hex;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+          ctx.font = 'bold 11px "Courier New", Consolas, monospace';
+          ctx.fillStyle = hex;
+          ctx.fillText(title, p.x, by + 3);
+          if (sub) {
+            ctx.font = '10px "Courier New", Consolas, monospace';
+            ctx.fillStyle = "#e6f2ff";
+            ctx.fillText(sub, p.x, by + 15);
+          }
         }
       }
 

@@ -193,11 +193,16 @@
       engine.setScene(scene);
       engine.render();
       $("stage-note").textContent=scene.statusNote;
-      const dep=state.explanation,op=ops[state.opIndex];
+      const op=ops[state.opIndex];
+      let dep=state.explanation;
+      const tgt=scene.activeTarget;
+      if((!dep||!op?.outputs?.includes(dep.id))&&tgt&&state.viewMode==="stage"){
+        dep=Lineage.inspect(state.trace,tgt.id,tgt.i);
+      }
       const current=dep&&op?.outputs?.includes(dep.id)&&state.viewMode==="stage"&&$("view").value!=="gradient";
       const count=dep?.steps?.length;
       const sequence=op?.ir?.kind==="softmax"&&count===6?scene.stage:Math.min(count-1,Math.floor(state.t*count));
-      const detail=current&&count?dep.steps[sequence]:"";
+      const detail = scene.activeStep || (current && count ? dep.steps[sequence] : "");
       const summary=current?dep.id+"["+dep.c+"]   "+dep.formula+"   →   "+Lineage.fmt(dep.value):"";
       $("current-math").textContent=summary+(detail?"\n"+detail:"");
       $("path-note").textContent=scene.pathNote;
@@ -335,6 +340,7 @@
         const n=state.trace.ops[state.opIndex]?.ir?.stages.length??1;
         seek((dir>0?Math.floor(state.t*n+1e-7)+1:Math.ceil(state.t*n-1e-7)-1)/n);
       };
+      $("scalar-"+name).onclick=()=>stepScalar(dir);
     }
     // Transport controls
     $("btn-play").addEventListener("click", togglePlay);
@@ -365,6 +371,10 @@
         stepOp(-1);
       } else if (e.key === "]") {
         stepOp(1);
+      } else if (e.key === ",") {
+        stepScalar(-1);
+      } else if (e.key === ".") {
+        stepScalar(1);
       } else if (e.key === "f" || e.key === "F") {
         engine.fitScene();
       } else if (e.key === "i" || e.key === "I") {
@@ -487,6 +497,20 @@
     state.frozenAnchor = state.frozen ? captureFreezeAnchor(state.opIndex) : null;
     updateFreezeBtn();
     syncOpSelectionUI(false);
+  }
+
+  function stepScalar(delta) {
+    const ops = state.trace.ops || [];
+    const op = ops[state.opIndex];
+    const T = state.trace.tensors || {};
+    const curId = (state.selection && (!op || op.outputs.includes(state.selection.id) || op.inputs.includes(state.selection.id)))
+      ? state.selection.id
+      : (op?.outputs?.[0] ?? Object.keys(T)[0]);
+    const t = T[curId];
+    if (!t || !t.numel) return;
+    const curI = state.selection?.id === curId ? state.selection.i : 0;
+    const nextI = (curI + delta + t.numel) % t.numel;
+    select(curId, nextI, false);
   }
 
   function stepOp(delta) {
