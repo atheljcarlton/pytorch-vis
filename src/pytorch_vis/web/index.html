@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" href="data:,">
+  <title>PYTORCH-VIS // 3D Voxel Tensor Engine</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <!-- PYTORCH_VIS_BOOTSTRAP -->
+</head>
+<body class="crt-on">
+  <div id="app">
+    <!-- Top Retro Workstation Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="pixel-cube-icon" aria-hidden="true"></span>
+        <span class="brand-title">PYTORCH-VIS</span>
+        <span class="brand-tag">TENSOR LAB</span>
+      </div>
+
+      <div class="toolbar-group">
+        <label class="retro-label" for="preset-select">CART:</label>
+        <select id="preset-select" class="retro-select"></select>
+        <button id="btn-run" class="retro-btn btn-lime" title="Run now (Ctrl+Enter)">▶ RUN</button>
+        <label class="retro-toggle" title="Auto-visualize as you type">
+          <input type="checkbox" id="chk-live" checked>
+          <span>AUTO-LIVE</span>
+        </label>
+      </div>
+
+      <div class="toolbar-group">
+        <button id="btn-mode-stage" class="retro-btn active" title="Animate current operation">OP STAGE</button>
+        <button id="btn-mode-overview" class="retro-btn" title="View all tensors in workspace">ALL TENSORS</button>
+        <button id="btn-factor" class="retro-btn" title="Cycle 3D tensor factoring / display layout (M)">FACTOR: NESTED</button>
+        <select id="palette-select" aria-label="Palette" class="retro-select" title="Voxel Color Palette">
+          <option value="retro">PAL: RETRO</option>
+          <option value="thermal">PAL: THERMAL</option>
+          <option value="crt">PAL: CRT-GREEN</option>
+        </select>
+        <button id="btn-ortho" class="retro-btn" title="Toggle Orthographic / Perspective">PERSP</button>
+        <button id="btn-iso" class="retro-btn" title="Snap Isometric View">ISO</button>
+        <button id="btn-fit" class="retro-btn" title="Fit Camera to Scene">FIT</button>
+        <button id="btn-values" class="retro-btn active" title="Toggle Voxel Values">VALS</button>
+        <button id="btn-crt" class="retro-btn active" title="Toggle CRT Scanlines">CRT</button>
+      </div>
+
+      <div class="status-cluster">
+        <span id="ws-led" class="led led-ok" title="Connection Status">● LIVE</span>
+        <span id="run-timing" class="timing-badge">0.0 ms</span>
+      </div>
+    </header>
+
+    <!-- Main 3-Pane Retro IDE Grid -->
+    <main class="workspace">
+      <!-- Left Pane: Live Code Editor -->
+      <section class="pane pane-editor">
+        <div class="pane-header">
+          <span>[01] PYTORCH SOURCE.PY</span>
+          <span id="line-indicator" class="badge-amber">LN --</span>
+        </div>
+        <div class="editor-wrap">
+          <div id="editor-gutter" class="editor-gutter" aria-hidden="true"></div>
+          <textarea id="code-editor" aria-label="Python source" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+        </div>
+        <div id="diag-bar" class="diag-bar diag-ok">READY // TYPE PYTORCH CODE TO VISUALIZE IN 3D</div>
+      </section>
+
+      <!-- Center Pane: 3D WebGL2 Voxel Viewport + Timeline -->
+      <section class="pane pane-viewport">
+        <div class="pane-header">
+          <span>[02] STAGE</span>
+          <div class="viewport-stats">
+            <span id="stat-op" class="badge-cyan">OP: --</span>
+            <span id="stat-voxels" class="badge-slate">VOXELS: 0</span>
+            <span id="stat-fps" class="badge-slate">60 FPS</span>
+          </div>
+        </div>
+
+        <div class="transport-bar view-bar">
+          <select id="view" class="retro-select" aria-label="Visualization">
+            <option value="nested">Recursive 3D</option><option value="solo">Isolate tensor</option>
+            <option value="matrix">Matrix</option><option value="vector">Vector</option>
+            <option value="explode">Exploded</option><option value="storage">Storage order</option>
+            <option value="gradient">Gradient</option>
+          </select>
+          <select id="component" class="retro-select" aria-label="Complex display">
+            <option value="abs">Complex |z|</option><option value="phase">Phase</option>
+            <option value="real">Real</option><option value="imag">Imaginary</option>
+          </select>
+          <select id="budget" class="retro-select" aria-label="Voxel budget">
+            <option value="256">256 voxels</option><option value="3000" selected>3k voxels</option>
+            <option value="12000">12k voxels</option>
+          </select>
+          <select id="snap-limit" class="retro-select" aria-label="Snapshot limit for next run" title="Values per snapshot on next run">
+            <option value="512">Trace 512</option><option value="16384" selected>Trace 16k</option>
+            <option value="65536">Trace 64k</option>
+          </select>
+        </div>
+        <div class="transport-bar view-bar">
+          <label for="scope">Paths</label>
+          <select id="scope" class="retro-select">
+            <option value="selected">One scalar</option>
+            <option value="group">Same last-axis row</option>
+            <option value="all">All outputs</option>
+          </select>
+          <span id="path-note" class="notice"></span>
+        </div>
+        <div class="canvas-stage">
+          <div id="current-math"></div>
+          <canvas id="gl-canvas"></canvas>
+          <canvas id="hud-canvas"></canvas>
+
+          <!-- Hover Voxel Floating Inspector -->
+          <div id="hover-card" class="hover-card hidden">
+            <div class="hover-title" id="hover-title">tensor[0, 0]</div>
+            <div class="hover-val" id="hover-val">0.0000</div>
+            <div class="hover-meta" id="hover-meta">shape: []</div>
+          </div>
+
+          <!-- Viewport Controls Hint -->
+          <div class="cam-hint">DRAG orbit · SHIFT pan · CLICK inspect · M layout · F fit</div>
+        </div>
+
+        <!-- Operation Animation Scrubber & Tape -->
+        <div class="timeline-dock">
+          <div class="transport-bar">
+            <span id="stage-note" class="badge-cyan"></span>
+            <button id="restart" class="retro-btn" title="Restart">↺</button>
+            <button id="reverse" class="retro-btn" title="Reverse playback">REV</button>
+            <button id="frame-prev" class="retro-btn" title="Previous frame">−1f</button>
+            <button id="frame-next" class="retro-btn" title="Next frame">+1f</button>
+            <button id="stage-prev" class="retro-btn" title="Previous stage">− Stage</button>
+            <button id="stage-next" class="retro-btn" title="Next stage">+ Stage</button>
+          </div>
+          <div class="transport-bar">
+            <button id="btn-prev" class="retro-btn" title="Previous Op">[◀</button>
+            <button id="btn-play" class="retro-btn btn-amber" title="Play / Pause Animation (Space)">▶ PLAY</button>
+            <button id="btn-next" class="retro-btn" title="Next Op">▶]</button>
+            <button id="btn-loop" class="retro-btn active" title="Loop current op or sequence">LOOP</button>
+            <button id="btn-freeze" class="retro-btn" title="Freeze on current op while editing code elsewhere (L)">❄ FREEZE</button>
+            <select id="speed-select" aria-label="Playback speed" class="retro-select">
+              <option value="0.4">0.4x</option>
+              <option value="1" selected>1.0x</option>
+              <option value="2">2.0x</option>
+              <option value="4">4.0x</option>
+            </select>
+            <div class="scrubber-wrap">
+              <span class="scrubber-label">T=</span>
+              <input id="t-scrubber" aria-label="Time" type="range" min="0" max="1000" value="650">
+              <span id="t-readout" class="scrubber-val">0.65</span>
+            </div>
+          </div>
+          <div id="op-tape" class="op-tape"></div>
+        </div>
+      </section>
+
+      <!-- Right Pane: Tensor, Module & Operation Inspector -->
+      <section class="pane pane-inspector">
+        <div class="pane-header">
+
+          <div class="tab-strip">
+            <button class="tab-btn active" data-tab="inspect">SCALAR</button>
+            <button class="tab-btn" data-tab="layout">LAYOUT</button>
+            <button class="tab-btn" data-tab="vars">TENSORS</button>
+            <button class="tab-btn" data-tab="op">OP</button>
+            <button class="tab-btn" data-tab="modules">MODEL</button>
+            <button class="tab-btn" data-tab="graph">GRAPH</button>
+            <button class="tab-btn" data-tab="coverage">OPS</button>
+          </div>
+        </div>
+
+        <div class="picker"><select aria-label="Select tensor" id="tensor-select" class="retro-select"></select></div>
+        <div id="tab-inspect" class="inspector-body"></div>
+        <div id="tab-layout" class="inspector-body hidden"></div>
+        <div id="tab-graph" class="inspector-body hidden"></div>
+        <div id="tab-coverage" class="inspector-body hidden"></div>
+        <div id="tab-vars" class="inspector-body hidden"></div>
+        <div id="tab-op" class="inspector-body hidden"></div>
+        <div id="tab-modules" class="inspector-body hidden"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/factorization.js"></script>
+  <script src="/static/lineage.js"></script>
+  <script src="/static/inspector.js"></script>
+  <script src="/static/voxel_layout.js"></script>
+  <script src="/static/webgl_engine.js"></script>
+  <script src="/static/app.js"></script>
+  <!-- PYTORCH_VIS_SCRIPTS -->
+</body>
+</html>

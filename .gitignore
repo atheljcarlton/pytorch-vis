@@ -1,0 +1,18 @@
+# Byte-compiled / caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Virtual environments / packaging
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Local generated artifacts / screenshots
+*.html
+!src/pytorch_vis/web/index.html
+assets/logo_raw.png

@@ -1,0 +1,129 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+for (const f of ["factorization", "lineage", "voxel_layout"]) require("../src/pytorch_vis/web/" + f + ".js");
+const G = Geometry,
+  L = Lineage;
+const runs = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+
+for (let n = 1; n <= 30; n++) {
+  // Independent brute force with no divisor generation.
+  const all = new Set();
+
+  function search(path, p) {
+    if (p === n && path.length) all.add(path.join());
+    if (path.length < 4)
+      for (let j = 1; p * j <= n; j++) search([...path, j], p * j);
+  }
+  search([], 1);
+  const shapes = Array.from(G.shapes(n, 4));
+  assert.equal(all.size, shapes.length);
+  assert.deepEqual(all, new Set(shapes.map(s => s.join())));
+  for (const s of shapes) {
+    assert.equal(G.product(s), n);
+    for (let j = 0; j < n; j++) assert.equal(G.flat(G.coords(j, s), s), j);
+  }
+}
+assert.deepEqual([...G.shapes(0, 5)], []);
+assert.deepEqual(G.coords(0, []), []);
+assert.deepEqual(G.primes(24), [2, 2, 2, 3]);
+assert.deepEqual([...G.shapes(24, 4, {
+  prefix: [2],
+  rank: 3,
+  ones: false
+})], [
+  [2, 2, 6],
+  [2, 3, 4],
+  [2, 4, 3],
+  [2, 6, 2]
+]);
+assert.deepEqual(G.merge(G.split([4, 6], 1, [2, 3]), 1, 2), [4, 6]);
+assert.throws(() => G.check([1, 2], 3));
+assert.throws(() => G.permutation([1, 1], 2));
+
+const t = runs.permute_view.tensors[runs.permute_view.named_tensors.mat];
+for (const shape of G.shapes(24, 4)) {
+  const perm = shape.map((_, k) => shape.length - 1 - k);
+  const config = {
+    shape,
+    perm,
+    order: "column",
+    dirs: shape.map(() => "X"),
+    gaps: shape.map(() => .5)
+  };
+  const l = PTVisLayout.layoutTensor(t, [0, 0, 0], "nested", {
+    config
+  });
+  assert.equal(new Set(l.items.map(e => e.pos.join())).size, 24);
+  assert.deepEqual(l.items.map(e => e.i), Array.from({
+    length: 24
+  }, (_, j) => j));
+}
+
+const seen = new Set();
+let compared = 0;
+for (const [name, tr] of Object.entries(runs))
+  for (const op of tr.ops) {
+    seen.add(op.op_full);
+    for (const id of op.outputs) {
+      const y = tr.tensors[id];
+      for (let j = 0; j < y.values.length; j++) {
+        const i = G.logical(y, j),
+          r = L.inspect(tr, id, i);
+        const detail = [name, op.op_full, id, i, r.note].join(" ");
+        assert.equal(G.slot(y, i), j);
+        assert(!r.truncated, detail);
+        if (r.complex) {
+          assert(Math.abs(r.complex.re - r.value.re) < 1e-5, detail);
+          assert(Math.abs(r.complex.im - r.value.im) < 1e-5, detail);
+        }
+        if (Number.isFinite(r.calculated) && typeof r.value === "number") {
+          compared++;
+          assert(Math.abs(r.calculated - r.value) < .0001 * Math.max(1, Math.abs(r.value)), detail);
+        }
+        if (["map", "assemble", "index"].includes(op.ir.kind) && !["view_as_real", "_to_copy", "copy",
+            "masked_fill", "view_as_complex"
+          ].includes(op.op_name)) {
+          const src = r.parents.find(x => x.role === "data");
+          if (src && src.value !== null) assert.deepEqual(src.value, y.values[j], detail);
+        }
+        if (name === "collisions" && op.op_name === "scatter_add") {
+          const values = r.parents.filter(p => p.role !== "index").map(p => p.value);
+          assert.equal(values.reduce((a, b) => a + b, 0), r.value);
+          if (i === 2) assert.equal(r.parents.filter(p => p.role === "write").length, 2);
+        }
+        if (op.op_name === "add" && op.arguments.alpha === 1 && r.parents.length === 2 && r.parents.every(p =>
+            typeof p.value === "number")) {
+          const [a, b] = r.parents;
+          assert(Math.abs(a.value + b.value - r.value) < .0001, detail);
+        }
+      }
+    }
+    for (const mode of PTVisLayout.FACTOR_MODES) {
+      const scene = PTVisLayout.buildOpScene(tr, op.id, 1, {
+        factorMode: mode.id
+      });
+      if (op.ir.kind === "opaque") assert.equal(scene.beams.length, 0);
+      for (const id of op.outputs) {
+        const y = tr.tensors[id];
+        const items = scene.instances.filter(v => v.tensorId === id);
+        assert.equal(items.length, y.values.length, [name, op.op_full, id].join(" "));
+        const geometry = PTVisLayout.layoutTensor(y, [0, 0, 0], mode.id);
+        const origin = scene.boxes.find(b => b.tensorId === id).center;
+        for (const [j, v] of items.entries()) {
+          assert.deepEqual(v.value, G.value(y, v.flatIdx));
+          assert.equal(v.alpha, 1);
+          v.pos.forEach((a, k) => assert(Math.abs(a - origin[k] - geometry.items[j].pos[k]) < 1e-5, [name, op
+            .op_full, id, mode.id, k, a, origin, geometry.items[j].pos
+          ].join(" ")));
+        }
+      }
+    }
+  }
+const br = runs.broadcast;
+assert.equal(L.consumers(br, br.named_tensors.a, 0).matches.length, 4);
+const sample = runs.sample,
+  tiled = sample.tensors[sample.named_tensors.y];
+assert.equal(G.value(tiled, 1), null);
+assert(compared > 1000);
+console.log("Checked", compared, "numerical results and", seen.size, "overload endpoints across six layouts");

@@ -1,0 +1,31 @@
+[project]
+name = "pytorch-vis"
+version = "0.1.0"
+description = "3D voxel visualization engine and live retro IDE for PyTorch programs"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.4",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+    "playwright>=1.50",
+]
+
+[project.scripts]
+pytorch-vis = "pytorch_vis.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pytorch_vis = ["web/*", "web/**/*"]
