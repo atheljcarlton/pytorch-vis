@@ -100,12 +100,13 @@
         <div class="transport-bar view-bar">
           <label for="scope">Paths</label>
           <select id="scope" class="retro-select">
-            <option value="selected">One scalar</option>
+            <option value="all" selected>All parallel</option>
             <option value="group">Same last-axis row</option>
-            <option value="all">All outputs</option>
+            <option value="selected">One scalar</option>
           </select>
           <button id="scalar-prev" class="retro-btn" title="Previous scalar output (,)">◀ Scalar</button>
           <button id="scalar-next" class="retro-btn" title="Next scalar output (.)">Scalar ▶</button>
+          <button id="btn-clear-picks" class="retro-btn hidden" title="Clear element picks across tensors (Esc)">× Picks</button>
           <span id="path-note" class="notice"></span>
         </div>
         <div class="canvas-stage">

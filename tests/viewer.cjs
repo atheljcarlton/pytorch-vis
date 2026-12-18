@@ -181,5 +181,15 @@ assert(mmSum.beams.some(b => b.arrow), "Expected directional arrow into destinat
 const addPt = PTVisLayout.buildOpScene(br, addOp.id, 0.5, { scope: "selected" });
 assert(addPt.instances.some(v => v.ghost && v.badge?.startsWith("+ = ")), "Expected scalar operator node on add");
 
+// Verify parallel whole-tensor execution & multi-tensor element picking spotlight
+const mmPar = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.55, { scope: "all" });
+assert(mmPar.activeStep.includes("Parallel outer-product"), "Expected parallel outer-product description");
+const aId = mmOp.inputs[0], bId = mmOp.inputs[1], cId = mmOp.outputs[0];
+const mmPick = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.55, { scope: "all", selections: { [aId]: 1, [bId]: 8 } });
+assert.equal(mmPick.instances.find(v => v.tensorId === aId && v.flatIdx === 1).highlight, 1);
+assert.equal(mmPick.instances.find(v => v.tensorId === bId && v.flatIdx === 8).highlight, 1);
+assert.equal(mmPick.instances.find(v => v.tensorId === cId && v.flatIdx === 3).highlight, 1);
+assert(mmPick.instances.some(v => v.ghost && v.badge?.includes("×")), "Expected highlighted product badge for multi-tensor pick");
+
 assert(compared > 1200);
 console.log("Checked", compared, "numerical results and", seen.size, "overload endpoints across six layouts");

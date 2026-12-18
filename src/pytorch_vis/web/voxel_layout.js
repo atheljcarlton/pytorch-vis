@@ -649,6 +649,18 @@
       });
     }
 
+    const pickedSet = new Set();
+    if (opts.selections) {
+      for (const [tid, fi] of Object.entries(opts.selections)) {
+        const idx = lookup.get(tid + ":" + fi);
+        if (idx !== undefined) pickedSet.add(idx);
+      }
+    }
+    if (opts.scope !== "all" && !pickedSet.size && sel) {
+      const idx = lookup.get(sel.id + ":" + sel.i);
+      if (idx !== undefined) pickedSet.add(idx);
+    }
+
     let limited = !!hidden;
     ids.forEach((id, index) => {
       const y = T[id],
@@ -672,7 +684,7 @@
       for (const item of l.items) {
         const value = G.value(y, item.i),
           v = component(value, opts.component);
-        const selected = sel?.id === id && sel.i === item.i;
+        const selected = opts.selections ? opts.selections[id] === item.i : (opts.scope !== "all" && sel?.id === id && sel.i === item.i);
         const instance = {
           tensorId: id,
           tensorName: y.name || id,
@@ -701,6 +713,7 @@
           groups.set(key, group);
         }
         lookup.set(id + ":" + item.i, base.length);
+        if (opts.selections?.[id] === item.i) pickedSet.add(base.length);
         if (isOut) out.push(base.length);
         else inList.push(base.length);
         base.push(instance);
@@ -714,33 +727,48 @@
     let activeDep = null;
     let activeTarget = null;
     const targetLinks = [];
+    const linksByOut = new Map();
+    const spotlightOuts = new Set();
 
     if (op && !focus && kind && kind !== "opaque" && kind !== "source") {
       const explicitTargets = opts.scope === "all" ? [] : out.filter(j => {
         const v = base[j],
           width = Math.max(1, v.shape.at(-1) ?? 1);
-        return v.highlight || (opts.scope === "group" && sel?.id === v.tensorId && Math.floor(sel.i / width) === Math.floor(v.flatIdx / width));
+        return (sel?.id === v.tensorId && sel.i === v.flatIdx) || (opts.scope === "group" && sel?.id === v.tensorId && Math.floor(sel.i / width) === Math.floor(v.flatIdx / width));
       });
-      // If user clicked an input voxel (not an output), find first consumer output element for focus
+      const pickedInputs = [...pickedSet].filter(k => !out.includes(k));
+      const pickedOutputs = [...pickedSet].filter(j => out.includes(j));
+
       let matchedOut = null;
-      if (opts.scope !== "all" && !explicitTargets.length && sel && !op.outputs.includes(sel.id)) {
+      if (!explicitTargets.length && (pickedInputs.length || (sel && !op.outputs.includes(sel.id)))) {
+        let bestMatch = -1;
         for (const j of out.slice(0, 64)) {
           const dst = base[j];
           const probe = L.inspect(trace, dst.tensorId, dst.flatIdx, 128);
-          if (probe.parents.some(p => p.id === sel.id && p.i === sel.i)) {
+          let hits = 0;
+          if (pickedInputs.length) {
+            for (const pk of pickedInputs) {
+              const p = base[pk];
+              if (probe.parents.some(par => par.id === p.tensorId && par.i === p.flatIdx)) hits++;
+            }
+          } else if (sel && probe.parents.some(par => par.id === sel.id && par.i === sel.i)) {
+            hits = 1;
+          }
+          if (hits > bestMatch && hits > 0) {
+            bestMatch = hits;
             matchedOut = j;
-            break;
+            if (hits === Math.max(1, pickedInputs.length)) break;
           }
         }
       }
-      const anchorIdx = explicitTargets[0] ?? matchedOut ?? out[0] ?? null;
+      const anchorIdx = explicitTargets[0] ?? pickedOutputs[0] ?? matchedOut ?? out[0] ?? null;
       let chosen;
       if (move) {
         chosen = out;
       } else if (explicitTargets.length) {
         chosen = explicitTargets;
       } else if (opts.scope === "all") {
-        chosen = out.slice(0, 32);
+        chosen = out.slice(0, 48);
         if (chosen.length < out.length) capped = true;
       } else if (opts.scope === "group" && anchorIdx != null) {
         const v0 = base[anchorIdx], width = Math.max(1, v0.shape.at(-1) ?? 1);
@@ -754,31 +782,46 @@
         const dst = base[activeOutIdx];
         activeDep = L.inspect(trace, dst.tensorId, dst.flatIdx, 256);
         activeTarget = { id: dst.tensorId, i: dst.flatIdx, tensorName: dst.tensorName, c: G.coords(dst.flatIdx, T[dst.tensorId].shape) };
-        base[activeOutIdx].highlight = Math.max(base[activeOutIdx].highlight, 0.88);
+        if (opts.scope !== "all" || pickedSet.size) {
+          base[activeOutIdx].highlight = Math.max(base[activeOutIdx].highlight, 0.88);
+        }
       }
 
-      pathNote = move ? "Index map" : opts.scope === "all" ? "All outputs" : chosen.length === 1 ? "Scalar breakdown" : chosen.length + " targets";
+      pathNote = move ? "Index map" : opts.scope === "all" ? (pickedSet.size ? `${pickedSet.size} picked · parallel` : "All parallel") : chosen.length === 1 ? "Scalar breakdown" : chosen.length + " targets";
       for (const j of chosen) {
         const dst = base[j];
         const dep = (j === activeOutIdx && activeDep) ? activeDep : L.inspect(trace, dst.tensorId, dst.flatIdx, move ? 4 : 256);
         if (dep.truncated) capped = true;
+        const jLinks = [];
         for (const p of dep.parents) {
           const k = lookup.get(p.id + ":" + p.i);
           if (k === undefined) {
             capped = true;
             continue;
           }
-          if (links.length >= 256 && !move) {
+          if (links.length >= 480 && !move && opts.scope !== "all") {
             capped = true;
             break;
           }
           const linkObj = { k, j, move: move && dep.parents.length === 1, role: p.role, parent: p };
           links.push(linkObj);
+          jLinks.push(linkObj);
           if (j === activeOutIdx) targetLinks.push(linkObj);
         }
-        if (links.length >= 256 && !move) break;
+        linksByOut.set(j, jLinks);
+        if (pickedOutputs.includes(j)) spotlightOuts.add(j);
+        else if (pickedInputs.length && jLinks.some(l => pickedInputs.includes(l.k))) {
+          if (pickedInputs.length === 1 || pickedInputs.every(pk => jLinks.some(l => l.k === pk))) {
+            spotlightOuts.add(j);
+          }
+        }
+        if (links.length >= 480 && !move && opts.scope !== "all") break;
       }
-      // Always inspect targetLinks cleanly for activeOutIdx even if move
+      if (!spotlightOuts.size && pickedInputs.length) {
+        for (const [j, jLinks] of linksByOut.entries()) {
+          if (jLinks.some(l => pickedInputs.includes(l.k))) spotlightOuts.add(j);
+        }
+      }
       if (activeOutIdx != null && !targetLinks.length && activeDep) {
         for (const p of activeDep.parents) {
           const k = lookup.get(p.id + ":" + p.i);
@@ -813,7 +856,10 @@
       boxes,
       base,
       links,
+      linksByOut,
       targetLinks,
+      pickedSet,
+      spotlightOuts,
       collisions,
       limited,
       capped,
@@ -833,7 +879,7 @@
   }
 
   function pushCarrier(instances, baseCount, template, pos, color, badge, alpha = 0.92, scale = [0.62, 0.62, 0.62]) {
-    if (instances.length >= baseCount + 140) return null;
+    if (instances.length >= baseCount + 240) return null;
     const item = {
       ...template,
       tensorId: "__stage_fx__",
@@ -851,7 +897,7 @@
   }
 
   function stageMoveAnimation(prep, instances, beams, annotations, boxes, t, u) {
-    const { base, out, links, activeOutIdx, activeTarget, op } = prep;
+    const { base, out, links, activeOutIdx, activeTarget, pickedSet, op } = prep;
     const reveal = smoothstep(0.68, 0.98, t);
     for (const j of out) {
       const v = instances[j];
@@ -864,9 +910,9 @@
     for (let idx = 0; idx < links.length; idx++) {
       const { k, j } = links[idx];
       const src = instances[k], dst = instances[j];
-      const isFocus = j === activeOutIdx;
+      const isFocus = pickedSet.has(k) || pickedSet.has(j) || (pickedSet.size === 0 && j === activeOutIdx);
       const mid = [(src.pos[0] + dst.pos[0]) * 0.5, Math.max(src.pos[1], dst.pos[1]) + (isFocus ? 1.65 : 0.75 + (idx % 3) * 0.18), (src.pos[2] + dst.pos[2]) * 0.5];
-      if (isFocus && beams.length < 4) {
+      if (isFocus && beams.length < 16) {
         beams.push({
           from: src.pos,
           to: dst.pos,
@@ -875,9 +921,10 @@
           color: gold,
           alpha: 0.9
         });
-        stepText = `${isAlias ? "alias" : "move"} [${G.coords(src.flatIdx, src.shape).join(",")}] → [${activeTarget ? activeTarget.c.join(",") : "?"}] = ${badgeFmt(toNum(src.value))}`;
+        if (!stepText) stepText = `${isAlias ? "alias" : "move"} [${G.coords(src.flatIdx, src.shape).join(",")}] → [${G.coords(dst.flatIdx, dst.shape).join(",")}] = ${badgeFmt(toNum(src.value))}`;
       }
-      src.highlight = Math.max(src.highlight, isFocus ? 0.95 : 0.22 * Math.sin(t * Math.PI));
+      src.highlight = Math.max(src.highlight, isFocus ? 0.98 : 0.22 * Math.sin(t * Math.PI));
+      if (isFocus) dst.highlight = Math.max(dst.highlight, 0.95);
       const oneMinus = 1 - fly;
       const arcPos = [
         oneMinus * oneMinus * src.pos[0] + 2 * oneMinus * fly * mid[0] + fly * fly * dst.pos[0],
@@ -885,7 +932,7 @@
         oneMinus * oneMinus * src.pos[2] + 2 * oneMinus * fly * mid[2] + fly * fly * dst.pos[2],
       ];
       if (isFocus || idx < 48) {
-        pushCarrier(instances, base.length, src, arcPos, isFocus ? gold : src.color, isFocus ? badgeFmt(toNum(src.value)) : null, isFocus ? 0.96 : 0.78, isFocus ? [0.78, 0.78, 0.78] : [0.68, 0.68, 0.68]);
+        pushCarrier(instances, base.length, src, arcPos, isFocus ? gold : src.color, isFocus ? badgeFmt(toNum(src.value)) : null, isFocus ? 0.98 : (pickedSet.size ? 0.42 : 0.78), isFocus ? [0.78, 0.78, 0.78] : [0.64, 0.64, 0.64]);
       }
     }
     return stepText;
@@ -1278,8 +1325,208 @@
     return false;
   }
 
+  function stageParallelContract(prep, instances, beams, t) {
+    const { base, linksByOut, pickedSet, spotlightOuts, computeX, op } = prep;
+    const entries = [...linksByOut.entries()];
+    if (!entries.length) return false;
+    const hasPicks = pickedSet.size > 0;
+    let maxK = 0;
+    for (const [, jLinks] of entries) {
+      for (const l of jLinks) {
+        if (l.role.startsWith("factor ")) maxK = Math.max(maxK, +l.role.split(" ")[1] + 1);
+      }
+    }
+    if (!maxK) return false;
+
+    const kFloat = smoothstep(0.03, 0.88, t) * maxK;
+    const curK = Math.min(maxK - 1, Math.floor(kFloat));
+    const sub = kFloat - curK;
+    const outBox = prep.boxes.find(b => b.tensorId === op.outputs[0]);
+    const outCx = outBox ? outBox.center[0] : computeX + 4;
+
+    for (const [j, jLinks] of entries) {
+      const dst = instances[j];
+      const isSpot = spotlightOuts.has(j) || pickedSet.has(j);
+      const frac = Math.min(1, (curK + sub) / maxK);
+      dst.alpha = isSpot ? 0.35 + 0.65 * frac : (hasPicks ? 0.25 + 0.55 * frac : 0.25 + 0.75 * frac);
+      if (isSpot) dst.highlight = 1.0;
+
+      const pair = jLinks.filter(l => l.role === "factor " + curK);
+      if (!pair.length) continue;
+      const a = instances[pair[0].k], b = pair[1] ? instances[pair[1].k] : null;
+      const aPicked = pickedSet.has(pair[0].k), bPicked = b && pickedSet.has(pair[1].k);
+      const activePair = isSpot || aPicked || bPicked;
+      a.highlight = Math.max(a.highlight, activePair ? 1.0 : 0.65);
+      if (b) b.highlight = Math.max(b.highlight, activePair ? 1.0 : 0.65);
+
+      const midCenter = [dst.pos[0] - outCx + computeX, dst.pos[1], dst.pos[2]];
+      const showEq = isSpot || (!spotlightOuts.size && activePair);
+      if (sub < 0.48) {
+        const uIn = easeInOutCubic(sub / 0.48);
+        const pA = a.pos.map((v, m) => lerp(v, midCenter[m] + (m === 2 ? 0.3 : 0), uIn));
+        pushCarrier(instances, base.length, a, pA, activePair ? gold : dimColor, showEq ? badgeFmt(toNum(a.value)) : null, activePair ? 0.96 : (hasPicks ? 0.32 : 0.65), activePair ? [0.7, 0.7, 0.7] : [0.46, 0.46, 0.46]);
+        if (b) {
+          const pB = b.pos.map((v, m) => lerp(v, midCenter[m] - (m === 2 ? 0.3 : 0), uIn));
+          pushCarrier(instances, base.length, b, pB, activePair ? gold : [0.38, 0.78, 1.0], showEq ? badgeFmt(toNum(b.value)) : null, activePair ? 0.96 : (hasPicks ? 0.32 : 0.65), activePair ? [0.7, 0.7, 0.7] : [0.46, 0.46, 0.46]);
+        }
+      } else {
+        const uOut = easeInOutCubic((sub - 0.48) / 0.52);
+        const pos = midCenter.map((v, m) => lerp(v, dst.pos[m], uOut));
+        const prod = toNum(a.value) * (b ? toNum(b.value) : 1);
+        const badge = showEq ? `${badgeFmt(toNum(a.value))}×${b ? badgeFmt(toNum(b.value)) : "1"}=${badgeFmt(prod)}` : null;
+        pushCarrier(instances, base.length, dst, pos, activePair ? gold : outColor, badge, activePair ? (isSpot ? 0.98 : 0.78) : (hasPicks ? 0.35 : 0.72), isSpot ? [0.78, 0.78, 0.78] : (activePair ? [0.64, 0.64, 0.64] : [0.48, 0.48, 0.48]));
+        if (showEq && beams.length < 16) {
+          beams.push({ from: midCenter, to: dst.pos, arrow: true, color: gold, alpha: 0.92 });
+        }
+      }
+    }
+    return `Parallel outer-product slice k=${curK + 1}/${maxK}` + (hasPicks ? ` · ${pickedSet.size} picked` : "");
+  }
+
+  function stageParallelPoint(prep, instances, beams, t) {
+    const { base, linksByOut, pickedSet, spotlightOuts, computeX, op } = prep;
+    const entries = [...linksByOut.entries()];
+    if (!entries.length) return false;
+    const n = op.op_name, sym = opGlyph(n);
+    const hasPicks = pickedSet.size > 0;
+    const isUnary = entries[0][1].length === 1 && n !== "glu";
+
+    if (isUnary) {
+      const waveU = easeInOutCubic(smoothstep(0.05, 0.92, t));
+      const morphed = waveU >= 0.48;
+      for (const [j, jLinks] of entries) {
+        const src = instances[jLinks[0].k], dst = instances[j];
+        const isSpot = spotlightOuts.has(j) || pickedSet.has(j) || pickedSet.has(jLinks[0].k);
+        if (isSpot) { src.highlight = 1.0; dst.highlight = 1.0; }
+        const mid = [(src.pos[0] + dst.pos[0]) * 0.5, Math.max(src.pos[1], dst.pos[1]) + (isSpot ? 1.2 : 0.65), (src.pos[2] + dst.pos[2]) * 0.5];
+        const oneMinus = 1 - waveU;
+        const pos = [
+          oneMinus * oneMinus * src.pos[0] + 2 * oneMinus * waveU * mid[0] + waveU * waveU * dst.pos[0],
+          oneMinus * oneMinus * src.pos[1] + 2 * oneMinus * waveU * mid[1] + waveU * waveU * dst.pos[1],
+          oneMinus * oneMinus * src.pos[2] + 2 * oneMinus * waveU * mid[2] + waveU * waveU * dst.pos[2],
+        ];
+        const badge = isSpot ? (morphed ? `${sym}=${badgeFmt(toNum(dst.value))}` : badgeFmt(toNum(src.value))) : null;
+        pushCarrier(instances, base.length, morphed ? dst : src, pos, isSpot ? gold : (morphed ? outColor : dimColor), badge, isSpot ? 0.98 : (hasPicks ? 0.35 : 0.78), isSpot ? [0.76, 0.76, 0.76] : [0.56, 0.56, 0.56]);
+        if (isSpot && beams.length < 16) beams.push({ from: src.pos, to: dst.pos, via: mid, arrow: true, color: gold, alpha: 0.88 });
+      }
+      return `Parallel ${sym}(x) across ${entries.length} elements`;
+    }
+
+    const outBox = prep.boxes.find(b => b.tensorId === op.outputs[0]);
+    const outCx = outBox ? outBox.center[0] : computeX + 4;
+    const gatherU = easeInOutCubic(smoothstep(0.04, 0.42, t));
+    const fuseU = easeInOutCubic(smoothstep(0.42, 0.66, t));
+    const sendU = easeInOutCubic(smoothstep(0.66, 0.96, t));
+
+    for (const [j, jLinks] of entries) {
+      const dst = instances[j];
+      const isSpot = spotlightOuts.has(j) || pickedSet.has(j) || jLinks.some(l => pickedSet.has(l.k));
+      if (isSpot) dst.highlight = 1.0;
+      const midBase = [dst.pos[0] - outCx + computeX, dst.pos[1], dst.pos[2]];
+      if (t < 0.60) {
+        jLinks.slice(0, 3).forEach((l, idx) => {
+          const src = instances[l.k];
+          if (isSpot || pickedSet.has(l.k)) src.highlight = 1.0;
+          const zOff = jLinks.length === 2 ? (idx === 0 ? 0.42 : -0.42) : (1 - idx) * 0.45;
+          const hold = [midBase[0], midBase[1], midBase[2] + zOff];
+          const pos = t < 0.42 ? src.pos.map((v, m) => lerp(v, hold[m], gatherU)) : hold.map((v, m) => lerp(v, midBase[m], fuseU));
+          const badge = (isSpot && t < 0.52) ? badgeFmt(toNum(src.value)) : null;
+          pushCarrier(instances, base.length, src, pos, isSpot ? gold : dimColor, badge, isSpot ? 0.96 : (hasPicks ? 0.34 : 0.72), isSpot ? [0.68, 0.68, 0.68] : [0.52, 0.52, 0.52]);
+        });
+      }
+      if (t >= 0.52) {
+        const flyPos = midBase.map((v, m) => lerp(v, dst.pos[m], sendU));
+        const badge = isSpot ? `${sym}=${badgeFmt(toNum(dst.value))}` : null;
+        pushCarrier(instances, base.length, dst, flyPos, isSpot ? gold : outColor, badge, isSpot ? 0.98 : (hasPicks ? 0.38 : 0.8), isSpot ? [0.76, 0.76, 0.76] : [0.58, 0.58, 0.58]);
+        if (isSpot && sendU > 0.05 && beams.length < 16) beams.push({ from: midBase, to: dst.pos, arrow: true, color: gold, alpha: 0.9 });
+      }
+    }
+    return `Parallel ${sym} across ${entries.length} outputs` + (hasPicks ? ` · ${pickedSet.size} picked` : "");
+  }
+
+  function stageParallelWindow(prep, instances, beams, boxes, t) {
+    const { base, linksByOut, pickedSet, spotlightOuts, op } = prep;
+    const entries = [...linksByOut.entries()];
+    if (!entries.length) return false;
+    const hasPicks = pickedSet.size > 0;
+    const sweepF = smoothstep(0.04, 0.92, t) * entries.length;
+    const curIdx = Math.min(entries.length - 1, Math.floor(sweepF));
+    const sub = sweepF - curIdx;
+    const activeEntryIdx = (hasPicks && spotlightOuts.size && t > 0.2 && t < 0.8)
+      ? Math.max(0, entries.findIndex(([j]) => spotlightOuts.has(j)))
+      : curIdx;
+
+    entries.forEach(([j, jLinks], idx) => {
+      const dst = instances[j];
+      const isSpot = spotlightOuts.has(j) || pickedSet.has(j) || jLinks.some(l => pickedSet.has(l.k));
+      const done = idx < curIdx;
+      dst.alpha = isSpot ? 0.95 : (done ? 0.96 : idx === curIdx ? 0.3 + 0.65 * sub : 0.22);
+      if (isSpot) dst.highlight = 1.0;
+
+      if (idx === curIdx || idx === activeEntryIdx) {
+        const wMin = [Infinity, Infinity, Infinity], wMax = [-Infinity, -Infinity, -Infinity];
+        let hasWin = false;
+        const winInputs = jLinks.filter(l => ["input", "winner", "candidate"].includes(l.role));
+        for (const l of winInputs) {
+          hasWin = true;
+          const p = instances[l.k].pos;
+          for (let m = 0; m < 3; m++) { wMin[m] = Math.min(wMin[m], p[m] - .56); wMax[m] = Math.max(wMax[m], p[m] + .56); }
+          instances[l.k].highlight = Math.max(instances[l.k].highlight, isSpot ? 1.0 : 0.72);
+        }
+        if (hasWin && boxes.length < 32) boxes.push({ min: wMin, max: wMax, color: isSpot ? gold : dimColor, minor: true });
+        if (winInputs.length) {
+          const patchC = [0, 0, 0];
+          winInputs.forEach(l => { for (let m = 0; m < 3; m++) patchC[m] += instances[l.k].pos[m] / winInputs.length; });
+          const flyU = easeInOutCubic(idx === curIdx ? sub : smoothstep(0.2, 0.85, t));
+          const pos = patchC.map((v, m) => lerp(v, dst.pos[m], flyU));
+          pushCarrier(instances, base.length, dst, pos, isSpot ? gold : outColor, isSpot ? `${op.op_name}=${badgeFmt(toNum(dst.value))}` : null, isSpot ? 0.98 : 0.78, isSpot ? [0.76, 0.76, 0.76] : [0.56, 0.56, 0.56]);
+          if (isSpot && beams.length < 16) beams.push({ from: patchC, to: dst.pos, arrow: true, color: gold, alpha: 0.9 });
+        }
+      }
+    });
+    return `Sliding ${op.op_name} window ${curIdx + 1}/${entries.length}` + (hasPicks ? ` · ${pickedSet.size} picked` : "");
+  }
+
+  function stageParallelReduceSoftmaxScan(prep, instances, beams, t) {
+    const { base, linksByOut, pickedSet, spotlightOuts, computeX, kind, op } = prep;
+    const entries = [...linksByOut.entries()];
+    if (!entries.length) return false;
+    const hasPicks = pickedSet.size > 0;
+    const stage = Math.min(4, Math.floor(t * 5));
+    const u = easeInOutCubic(smoothstep(0.06, 0.92, t));
+    const outBox = prep.boxes.find(b => b.tensorId === op.outputs[0]);
+    const outCx = outBox ? outBox.center[0] : computeX + 4;
+
+    for (const [j, jLinks] of entries) {
+      const dst = instances[j];
+      const isSpot = spotlightOuts.has(j) || pickedSet.has(j) || jLinks.some(l => pickedSet.has(l.k));
+      if (isSpot) dst.highlight = 1.0;
+      const items = jLinks.filter(l => !["scale", "bias", "running mean", "running variance"].includes(l.role));
+      if (!items.length) continue;
+
+      if (kind === "softmax" || kind === "normalize") {
+        const srcMatch = items.find(l => l.k === j) || items[Math.min(items.length - 1, j % items.length)];
+        const sPos = instances[srcMatch.k].pos;
+        const midPos = [dst.pos[0] - outCx + computeX, dst.pos[1], dst.pos[2] + 0.85];
+        const pos = u < 0.5 ? sPos.map((v, m) => lerp(v, midPos[m], u * 2)) : midPos.map((v, m) => lerp(v, dst.pos[m], (u - 0.5) * 2));
+        const badge = isSpot ? `${["max", "shift", "exp", "Σexp", "÷Z"][stage]} ${badgeFmt(toNum(dst.value))}` : null;
+        pushCarrier(instances, base.length, dst, pos, isSpot ? gold : [1, 0.35, 0.65], badge, isSpot ? 0.98 : (hasPicks ? 0.35 : 0.72), isSpot ? [0.76, 0.76, 0.76] : [0.54, 0.54, 0.54]);
+        if (isSpot && beams.length < 16) beams.push({ from: sPos, to: dst.pos, via: midPos, arrow: true, color: gold, alpha: 0.9 });
+      } else {
+        const kIdx = Math.min(items.length - 1, Math.floor(smoothstep(0.06, 0.78, t) * items.length));
+        const p0 = instances[items[0].k].pos, pLast = instances[items[kIdx].k].pos;
+        const sendU = easeInOutCubic(smoothstep(0.75, 0.96, t));
+        const pos = t < 0.75 ? pLast : pLast.map((v, m) => lerp(v, dst.pos[m], sendU));
+        const badge = isSpot ? `${op.op_name}=${badgeFmt(toNum(dst.value))}` : null;
+        pushCarrier(instances, base.length, dst, [pos[0], pos[1] + 0.35, pos[2] + 0.5], isSpot ? gold : outColor, badge, isSpot ? 0.98 : (hasPicks ? 0.35 : 0.76), isSpot ? [0.74, 0.74, 0.74] : [0.52, 0.52, 0.52]);
+        if (isSpot && t >= 0.75 && beams.length < 16) beams.push({ from: p0, to: dst.pos, arrow: true, color: gold, alpha: 0.88 });
+      }
+    }
+    return `Parallel ${op.op_name}` + (kind === "softmax" ? ` (${["find max", "shift", "exp", "sum exp", "normalize"][stage]})` : ` across ${entries.length} outputs`);
+  }
+
   function buildOpScene(trace, opIndex, t, opts = {}) {
-    const key = JSON.stringify([opIndex, opts.scope, trace.revision, opts.configs, opts.selection, opts.palette,
+    const key = JSON.stringify([opIndex, opts.scope, trace.revision, opts.configs, opts.selection, opts.selections, opts.palette,
       opts.factorMode, opts.view, opts.component, opts.budget, opts.overrides
     ]);
     if (cache.get(trace)?.key !== key) cache.set(trace, {
@@ -1292,6 +1539,8 @@
       base,
       links,
       targetLinks,
+      pickedSet,
+      spotlightOuts,
       collisions,
       limited,
       capped,
@@ -1333,8 +1582,8 @@
       stageBroadcastOverlay(trace, prep, instances, beams, t, opts.factorMode);
     }
 
-    // Receptive field wireframe box for window (conv/pool) ops
-    if (fxActive && kind === "window" && targetLinks.length) {
+    // Receptive field wireframe box for window (conv/pool) ops in focused mode
+    if (fxActive && opts.scope !== "all" && kind === "window" && targetLinks.length) {
       const wMin = [Infinity, Infinity, Infinity], wMax = [-Infinity, -Infinity, -Infinity];
       let hasWin = false;
       for (const link of targetLinks) {
@@ -1357,18 +1606,38 @@
         const res = stageMoveAnimation(prep, instances, beams, annotations, boxes, t, u);
         handledExplicit = true;
         if (typeof res === "string") activeStep = res;
-      } else if (["contract", "window"].includes(kind) && opts.scope !== "all") {
-        const res = stageContractOrWindowSumProduct(prep, instances, beams, t);
-        handledExplicit = Boolean(res);
-        if (typeof res === "string") activeStep = res;
-      } else if (kind === "point" && opts.scope !== "all") {
-        const res = stagePointArithmetic(prep, instances, beams, t);
-        handledExplicit = Boolean(res);
-        if (typeof res === "string") activeStep = res;
-      } else if (["reduce", "softmax", "normalize", "scan"].includes(kind) && opts.scope !== "all") {
-        const res = stageReduceSoftmaxNormScan(prep, instances, beams, t);
-        handledExplicit = Boolean(res);
-        if (typeof res === "string") activeStep = res;
+      } else if (opts.scope === "all") {
+        if (kind === "contract") {
+          const res = stageParallelContract(prep, instances, beams, t);
+          handledExplicit = Boolean(res);
+          if (typeof res === "string") activeStep = res;
+        } else if (kind === "point") {
+          const res = stageParallelPoint(prep, instances, beams, t);
+          handledExplicit = Boolean(res);
+          if (typeof res === "string") activeStep = res;
+        } else if (kind === "window") {
+          const res = stageParallelWindow(prep, instances, beams, boxes, t);
+          handledExplicit = Boolean(res);
+          if (typeof res === "string") activeStep = res;
+        } else if (["reduce", "softmax", "normalize", "scan"].includes(kind)) {
+          const res = stageParallelReduceSoftmaxScan(prep, instances, beams, t);
+          handledExplicit = Boolean(res);
+          if (typeof res === "string") activeStep = res;
+        }
+      } else {
+        if (["contract", "window"].includes(kind)) {
+          const res = stageContractOrWindowSumProduct(prep, instances, beams, t);
+          handledExplicit = Boolean(res);
+          if (typeof res === "string") activeStep = res;
+        } else if (kind === "point") {
+          const res = stagePointArithmetic(prep, instances, beams, t);
+          handledExplicit = Boolean(res);
+          if (typeof res === "string") activeStep = res;
+        } else if (["reduce", "softmax", "normalize", "scan"].includes(kind)) {
+          const res = stageReduceSoftmaxNormScan(prep, instances, beams, t);
+          handledExplicit = Boolean(res);
+          if (typeof res === "string") activeStep = res;
+        }
       }
     }
 
@@ -1380,10 +1649,12 @@
       }
     }
 
-    // Clean fallback for pooling/order/index/scatter/attention/global scope
+    // Clean fallback for pooling/order/index/scatter/attention
     if (!handledExplicit && active) {
+      const hasPicks = pickedSet.size > 0;
       for (const link of links) {
         const { k, j, role } = link, src = instances[k], dst = instances[j];
+        const isSpot = spotlightOuts.has(j) || pickedSet.has(k) || pickedSet.has(j);
         let pulse = Math.sin(Math.max(0.15, t) * Math.PI);
         if (kind === "index" || kind === "scatter") {
           if (role.includes("index") || role === "mask") pulse = stage === 0 ? 1 : .25;
@@ -1405,21 +1676,21 @@
         const isCollision = collisions.has(j);
         const color = role === "gradient" ? [1, .3, .6] : isCollision ? [1, .28, .58] :
           role.includes("index") || role === "mask" || role === "condition" ? [.8, .5, 1] :
-          role === "winner" ? [1, .84, .2] : gold;
+          (isSpot || role === "winner") ? [1, .84, .2] : gold;
         const via = [(src.pos[0] + dst.pos[0]) * 0.5, Math.max(src.pos[1], dst.pos[1]) + 1.1, (src.pos[2] + dst.pos[2]) * 0.5];
-        if (beams.length < 48 && (j === activeOutIdx || links.length <= 24 || role.includes("index") || isCollision)) {
-          beams.push({ from: src.pos, to: dst.pos, via, arrow: true, color, alpha: .25 + .72 * pulse });
+        if (beams.length < 48 && (isSpot || j === activeOutIdx || links.length <= 24 || role.includes("index") || isCollision)) {
+          beams.push({ from: src.pos, to: dst.pos, via, arrow: true, color, alpha: isSpot ? 0.95 : .25 + .65 * pulse });
         }
-        src.highlight = Math.max(src.highlight, pulse * .78);
+        src.highlight = Math.max(src.highlight, isSpot ? 1.0 : pulse * .72);
         if (fxActive && isCollision && stage === 1) dst.highlight = Math.max(dst.highlight, .92);
-        if (fxActive && pulse > .28 && (j === activeOutIdx || instances.length < base.length + 40)) {
+        if (fxActive && pulse > .28 && (isSpot || j === activeOutIdx || instances.length < base.length + 56)) {
           const oneMinus = 1 - u;
           const pos = [
             oneMinus * oneMinus * src.pos[0] + 2 * oneMinus * u * via[0] + u * u * dst.pos[0],
             oneMinus * oneMinus * src.pos[1] + 2 * oneMinus * u * via[1] + u * u * dst.pos[1],
             oneMinus * oneMinus * src.pos[2] + 2 * oneMinus * u * via[2] + u * u * dst.pos[2],
           ];
-          pushCarrier(instances, base.length, src, pos, color, j === activeOutIdx ? badgeFmt(toNum(src.value)) : null, 0.9, j === activeOutIdx ? [0.7, 0.7, 0.7] : [0.45, 0.45, 0.45]);
+          pushCarrier(instances, base.length, src, pos, color, (isSpot || (opts.scope !== "all" && j === activeOutIdx)) ? badgeFmt(toNum(src.value)) : null, isSpot ? 0.96 : (hasPicks ? 0.38 : 0.82), isSpot ? [0.74, 0.74, 0.74] : [0.45, 0.45, 0.45]);
         }
       }
     }

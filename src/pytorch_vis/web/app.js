@@ -15,7 +15,7 @@
     loop: true,
     frozen: false,
     frozenAnchor: null,
-    speed: 1, direction: 1, selection:null, configs:{},
+    speed: 1, direction: 1, selection:null, selections:{}, configs:{},
     viewMode: "stage", // "stage" | "overview"
     factorMode: "nested",
     tensorFactorOverrides: {},
@@ -32,8 +32,15 @@
   let inspector;
   function options(){
     return {scope:$("scope").value,getFactorMode,palette:state.palette,factorMode:state.factorMode,configs:state.configs,
-      overrides:state.tensorFactorOverrides,selection:state.selection,view:$("view").value,
+      overrides:state.tensorFactorOverrides,selection:state.selection,selections:state.selections,view:$("view").value,
       component:$("component").value,budget:+$("budget").value};
+  }
+  function updateClearPicksBtn() {
+    const btn = $("btn-clear-picks");
+    if (!btn) return;
+    const count = Object.keys(state.selections).length;
+    btn.classList.toggle("hidden", count === 0);
+    if (count > 0) btn.textContent = `× Picks (${count})`;
   }
   function jump(index,id=null,i=0){
     state.opIndex=index;
@@ -43,13 +50,19 @@
     if(state.frozen)state.frozenAnchor=captureFreezeAnchor(index);
     if(["solo","gradient","storage"].includes($("view").value))$("view").value="nested";
     state.selection=id?{id,i}:null;
+    state.selections=id?{[id]:i}:{};
+    updateClearPicksBtn();
     state.playing=false;updatePlayBtn();
     syncOpSelectionUI(true);
   }
-  function select(id,i=0,follow=false,tab="inspect"){
+  function select(id,i=0,follow=false,tab="inspect",recordPick=true){
     const t=state.trace.tensors[id];
     if(!t)return;
     state.selection={id,i};
+    if(recordPick){
+      state.selections[id]=i;
+      updateClearPicksBtn();
+    }
     const op=state.trace.ops[state.opIndex];
     if(follow && op && !op.inputs.includes(id)&&!op.outputs.includes(id)){
       const k=t.producer??t.consumers?.[0];
@@ -196,6 +209,7 @@
       const op=ops[state.opIndex];
       let dep=state.explanation;
       const tgt=scene.activeTarget;
+      const hasExplicitPicks = Object.keys(state.selections).length > 0;
       if((!dep||!op?.outputs?.includes(dep.id))&&tgt&&state.viewMode==="stage"){
         dep=Lineage.inspect(state.trace,tgt.id,tgt.i);
       }
@@ -203,8 +217,9 @@
       const count=dep?.steps?.length;
       const sequence=op?.ir?.kind==="softmax"&&count===6?scene.stage:Math.min(count-1,Math.floor(state.t*count));
       const detail = scene.activeStep || (current && count ? dep.steps[sequence] : "");
-      const summary=current?dep.id+"["+dep.c+"]   "+dep.formula+"   →   "+Lineage.fmt(dep.value):"";
-      $("current-math").textContent=summary+(detail?"\n"+detail:"");
+      const showSummary = current && ($("scope").value !== "all" || hasExplicitPicks || tgt);
+      const summary = showSummary ? dep.id+"["+dep.c+"]   "+dep.formula+"   →   "+Lineage.fmt(dep.value) : "";
+      $("current-math").textContent = summary ? summary + (detail ? "\n" + detail : "") : detail;
       $("path-note").textContent=scene.pathNote;
 
       $("stat-voxels").textContent = `VOXELS: ${scene.instances.length}`;
@@ -334,6 +349,7 @@
     for(const id of ["view","component","budget","scope"])$(id).onchange=()=>{snapshotMorphOrigin();fitNextRender();};
     $("restart").onclick=()=>{state.t=state.direction>0?0:1;state.playing=true;updatePlayBtn();};
     $("reverse").onclick=()=>{state.direction*=-1;$("reverse").classList.toggle("active",state.direction<0);};
+    $("btn-clear-picks").onclick=()=>{state.selections={};updateClearPicksBtn();};
     for(const [name,dir] of [["prev",-1],["next",1]]){
       $("frame-"+name).onclick=()=>seek(state.t+dir/60);
       $("stage-"+name).onclick=()=>{
@@ -375,6 +391,9 @@
         stepScalar(-1);
       } else if (e.key === ".") {
         stepScalar(1);
+      } else if (e.key === "Escape") {
+        state.selections = {};
+        updateClearPicksBtn();
       } else if (e.key === "f" || e.key === "F") {
         engine.fitScene();
       } else if (e.key === "i" || e.key === "I") {
@@ -517,6 +536,8 @@
     const ops = state.trace.ops || [];
     if (!ops.length) return;
     state.selection=null;
+    state.selections={};
+    updateClearPicksBtn();
     state.opIndex = (state.opIndex + delta + ops.length) % ops.length;
     if (state.frozen) {
       state.frozenAnchor = captureFreezeAnchor(state.opIndex);
@@ -693,7 +714,7 @@
       if(first>=0)state.opIndex=first;
     }
     state.lastOpCount = ops.length;
-    state.selection=null;state.explanation=null;state.configs={};state.tensorFactorOverrides={};morphPrevPos=null;
+    state.selection=null;state.selections={};updateClearPicksBtn();state.explanation=null;state.configs={};state.tensorFactorOverrides={};morphPrevPos=null;
     inspector.reset();
 
     renderOpTape();
@@ -739,7 +760,7 @@
         state.viewMode = "stage";
         $("btn-mode-stage").classList.add("active");
         $("btn-mode-overview").classList.remove("active");
-        state.opIndex = idx;state.selection=null;
+        state.opIndex = idx;state.selection=null;state.selections={};updateClearPicksBtn();
         if (state.frozen) {
           state.frozenAnchor = captureFreezeAnchor(idx);
         }
