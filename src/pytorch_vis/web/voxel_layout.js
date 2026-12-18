@@ -633,7 +633,7 @@
       const outLayouts = outIndices.map(i => layouts[i]);
       const maxInW = Math.max(1.2, ...inLayouts.map(l => l.size[0]));
       const maxOutW = Math.max(1.2, ...outLayouts.map(l => l.size[0]));
-      const computeGap = move ? 5.6 : 12.0;
+      const computeGap = move ? 4.4 : 6.4;
       const inCenterX = -computeGap * 0.5 - maxInW * 0.5;
       const outCenterX = computeGap * 0.5 + maxOutW * 0.5;
       computeX = 0;
@@ -843,7 +843,7 @@
       alpha,
       scale,
       highlight: 0.72,
-      showText: true,
+      showText: Boolean(badge),
       badge
     };
     instances.push(item);
@@ -851,72 +851,62 @@
   }
 
   function stageMoveAnimation(prep, instances, beams, annotations, boxes, t, u) {
-    const { base, out, links, activeOutIdx, activeTarget, op, computeX } = prep;
-    const reveal = smoothstep(0.62, 0.96, t);
+    const { base, out, links, activeOutIdx, activeTarget, op } = prep;
+    const reveal = smoothstep(0.68, 0.98, t);
     for (const j of out) {
       const v = instances[j];
-      v.alpha = 0.14 + 0.86 * reveal;
-      v.scale = [0.76 + 0.24 * reveal, 0.76 + 0.24 * reveal, 0.76 + 0.24 * reveal];
+      v.alpha = 0.12 + 0.88 * reveal;
+      v.scale = [0.8 + 0.2 * reveal, 0.8 + 0.2 * reveal, 0.8 + 0.2 * reveal];
     }
-    const fly = easeInOutCubic(smoothstep(0.06, 0.88, t));
+    const fly = easeInOutCubic(smoothstep(0.05, 0.88, t));
     const isAlias = Boolean(op?.ir?.aliases?.length);
-    const activeSrcSet = new Set();
+    let stepText = "";
     for (let idx = 0; idx < links.length; idx++) {
       const { k, j } = links[idx];
       const src = instances[k], dst = instances[j];
       const isFocus = j === activeOutIdx;
-      if (isFocus) activeSrcSet.add(k);
-      const mid = [(src.pos[0] + dst.pos[0]) * 0.5, Math.max(src.pos[1], dst.pos[1]) + (isFocus ? 1.85 : 1.05 + (idx % 4) * 0.22), (src.pos[2] + dst.pos[2]) * 0.5];
-      if (beams.length < 160) {
+      const mid = [(src.pos[0] + dst.pos[0]) * 0.5, Math.max(src.pos[1], dst.pos[1]) + (isFocus ? 1.65 : 0.75 + (idx % 3) * 0.18), (src.pos[2] + dst.pos[2]) * 0.5];
+      if (isFocus && beams.length < 4) {
         beams.push({
           from: src.pos,
           to: dst.pos,
           via: mid,
-          arrow: isFocus || idx < 16,
-          color: isFocus ? gold : isAlias ? dimColor : outColor,
-          alpha: isFocus ? 0.95 : 0.34
+          arrow: true,
+          color: gold,
+          alpha: 0.9
         });
+        stepText = `${isAlias ? "alias" : "move"} [${G.coords(src.flatIdx, src.shape).join(",")}] → [${activeTarget ? activeTarget.c.join(",") : "?"}] = ${badgeFmt(toNum(src.value))}`;
       }
-      src.highlight = Math.max(src.highlight, isFocus ? 0.9 : 0.28 * Math.sin(t * Math.PI));
+      src.highlight = Math.max(src.highlight, isFocus ? 0.95 : 0.22 * Math.sin(t * Math.PI));
       const oneMinus = 1 - fly;
       const arcPos = [
         oneMinus * oneMinus * src.pos[0] + 2 * oneMinus * fly * mid[0] + fly * fly * dst.pos[0],
         oneMinus * oneMinus * src.pos[1] + 2 * oneMinus * fly * mid[1] + fly * fly * dst.pos[1],
         oneMinus * oneMinus * src.pos[2] + 2 * oneMinus * fly * mid[2] + fly * fly * dst.pos[2],
       ];
-      if (isFocus || idx < 18) {
-        pushCarrier(instances, base.length, src, arcPos, isFocus ? gold : dimColor, isFocus ? src.text : null, 0.88, isFocus ? [0.74, 0.74, 0.74] : [0.46, 0.46, 0.46]);
+      if (isFocus || idx < 48) {
+        pushCarrier(instances, base.length, src, arcPos, isFocus ? gold : src.color, isFocus ? badgeFmt(toNum(src.value)) : null, isFocus ? 0.96 : 0.78, isFocus ? [0.78, 0.78, 0.78] : [0.68, 0.68, 0.68]);
       }
     }
-    if (activeTarget) {
-      const fLink = links.find(l => l.j === activeOutIdx);
-      const s = fLink ? instances[fLink.k] : null;
-      const srcCoords = s ? G.coords(s.flatIdx, s.shape).join(",") : "?";
-      annotations.push({
-        pos: [computeX, 2.7, 0],
-        title: (isAlias ? "ZERO-COPY REINDEX · " : "COPY / ASSEMBLE · ") + op.op_name,
-        sub: `[${srcCoords}] → [${activeTarget.c.join(",")}]  val=${activeOutIdx != null ? instances[activeOutIdx].text : "?"}`,
-        color: isAlias ? dimColor : outColor
-      });
-    }
+    return stepText;
   }
 
-  function stageBroadcastOverlay(trace, prep, instances, beams, annotations, t, factorMode) {
-    const { op, base, computeX, activeTarget } = prep;
+  function stageBroadcastOverlay(trace, prep, instances, beams, t, factorMode) {
+    const { op, base, computeX } = prep;
     const bcast = op?.attrs?.broadcast;
     const isExpand = op?.op_name === "expand" || op?.op_name === "expand_as" || op?.op_name === "broadcast_to";
-    if (!(bcast?.has_broadcast || isExpand) || t >= 0.74) return;
+    if (!(bcast?.has_broadcast || isExpand) || t >= 0.62) return;
     const outId = op.outputs[0], outSnap = trace.tensors[outId];
     if (!outSnap) return;
-    const fade = (1 - smoothstep(0.52, 0.74, t)) * smoothstep(0.0, 0.14, t);
-    const expandU = easeInOutCubic(smoothstep(0.04, 0.44, t));
+    const fade = (1 - smoothstep(0.42, 0.62, t)) * smoothstep(0.0, 0.12, t);
+    const expandU = easeInOutCubic(smoothstep(0.02, 0.36, t));
     const operands = bcast?.operands?.filter(o => o.broadcast_dims?.length) || (isExpand ? [{ tensor_id: op.inputs[0], input_shape: trace.tensors[op.inputs[0]]?.shape }] : []);
     let shownAny = false;
     for (const opnd of operands.slice(0, 2)) {
       const srcBox = prep.boxes.find(b => b.tensorId === opnd.tensor_id);
       const srcSnap = trace.tensors[opnd.tensor_id];
       if (!srcBox || !srcSnap || outSnap.values.length > 64) continue;
-      const ghostOrigin = [lerp(srcBox.center[0], computeX - 1.5, expandU * 0.72), srcBox.center[1], srcBox.center[2] + 0.4];
+      const ghostOrigin = [lerp(srcBox.center[0], computeX, expandU * 0.42), srcBox.center[1], srcBox.center[2] + 0.5];
       const layout = layoutTensor(outSnap, ghostOrigin, factorMode);
       for (const item of layout.items) {
         const srcCoords = item.logical.map((v, k) => {
@@ -928,22 +918,20 @@
         const srcFlat = G.flat(srcCoords, srcSnap.shape);
         const srcVal = G.value(srcSnap, srcFlat);
         const srcInst = base.find(v => v.tensorId === srcSnap.id && v.flatIdx === srcFlat);
+        const pos = srcInst ? srcInst.pos.map((v, m) => lerp(v, item.pos[m], expandU)) : item.pos;
         if (instances.length < base.length + 140) {
           instances.push({
             tensorId: "__stage_fx__",
             ghost: true,
-            pos: item.pos,
+            pos,
             color: dimColor,
-            alpha: 0.36 * Math.max(0.25, fade),
-            scale: [0.56, 0.56, 0.56],
-            highlight: 0.35,
+            alpha: 0.38 * Math.max(0.25, fade),
+            scale: [0.68, 0.68, 0.68],
+            highlight: 0.3,
             value: srcVal,
             text: L.fmt(srcVal)
           });
           shownAny = true;
-        }
-        if (srcInst && beams.length < 150) {
-          beams.push({ from: srcInst.pos, to: item.pos, color: dimColor, alpha: 0.25 * Math.max(0.3, fade) });
         }
       }
     }
@@ -955,27 +943,19 @@
             ...src,
             tensorId: "__stage_fx__",
             ghost: true,
-            pos: src.pos.map((v, m) => lerp(v, dst.pos[m], expandU * 0.55)),
+            pos: src.pos.map((v, m) => lerp(v, dst.pos[m], expandU * 0.45)),
             color: dimColor,
-            alpha: 0.36 * Math.max(0.25, fade),
-            scale: [0.76, 0.76, 0.76],
-            highlight: 0.35
+            alpha: 0.38 * Math.max(0.25, fade),
+            scale: [0.74, 0.74, 0.74],
+            highlight: 0.3
           });
         }
       }
     }
-    if (activeTarget) {
-      annotations.push({
-        pos: [computeX - 1.2, 3.2, 0],
-        title: "BROADCAST (0-STRIDE CLONE)",
-        sub: `replicating singleton axes → [${outSnap.shape.join("×")}]`,
-        color: dimColor
-      });
-    }
   }
 
-  function stageContractOrWindowSumProduct(prep, instances, beams, annotations, boxes, t, u) {
-    const { base, targetLinks, activeOutIdx, activeDep, activeTarget, computeX, kind, op } = prep;
+  function stageContractOrWindowSumProduct(prep, instances, beams, t) {
+    const { base, targetLinks, activeOutIdx, computeX, kind, op } = prep;
     if (activeOutIdx == null) return false;
     const dst = instances[activeOutIdx];
     const terms = [];
@@ -1003,9 +983,6 @@
     if (!terms.length) return false;
 
     const biasLink = targetLinks.find(l => l.role === "bias");
-    const visibleCount = Math.min(terms.length, 7);
-    const stepSpacing = 1.48;
-    const topY = ((visibleCount - 1) * stepSpacing) * 0.5 + 0.15;
     let runningSum = 0;
     const allProducts = terms.map(term => {
       const av = toNum(term.a.value), bv = term.b ? toNum(term.b.value) : 1;
@@ -1013,144 +990,212 @@
       runningSum += prod;
       return { ...term, av, bv, prod, acc: runningSum };
     });
+    const displayed = terms.length <= 8 ? allProducts : [...allProducts.slice(0, 6), ...allProducts.slice(-2)];
+    const N = displayed.length;
+    const biasVal = biasLink ? toNum(instances[biasLink.k].value) : 0;
+    const finalTotal = runningSum + biasVal;
 
-    const displayed = terms.length <= 7 ? allProducts : [...allProducts.slice(0, 5), ...allProducts.slice(-2)];
-    const activeK = t < 0.28 ? -1 : t < 0.62
-      ? Math.min(displayed.length - 1, Math.floor(smoothstep(0.28, 0.61, t) * displayed.length))
-      : Math.min(displayed.length - 1, Math.floor(smoothstep(0.62, 0.92, t) * displayed.length));
+    // Conv2D: align kernel weights directly in front of the receptive field patch!
+    if (kind === "window" && op.op_name === "convolution") {
+      const liftU = easeInOutCubic(smoothstep(0.0, 0.25, t));
+      const mulPhase = smoothstep(0.25, 0.62, t) * N;
+      const activeMul = Math.min(N - 1, Math.floor(mulPhase));
+      const collapseU = easeInOutCubic(smoothstep(0.62, 0.86, t));
+      const sendU = easeInOutCubic(smoothstep(0.84, 0.985, t));
+      let center = [0, 0, 0];
+      displayed.forEach(r => { center[0] += r.a.pos[0]; center[1] += r.a.pos[1]; center[2] += r.a.pos[2]; });
+      center = center.map(v => v / N + 0);
+      center[2] += 1.25;
 
-    addComputeBox(boxes, computeX - 4.3, computeX + 4.3, topY - (displayed.length - 1) * stepSpacing - 0.85, topY + 0.85, -0.65, 0.65, gold, true);
-
-    let lastAccPos = null;
-    displayed.forEach((row, idx) => {
-      const ry = topY - idx * stepSpacing;
-      const pA = [computeX - 3.4, ry, 0];
-      const pB = [computeX - 1.4, ry, 0];
-      const pProd = [computeX + 0.9, ry, 0];
-      const pAcc = [computeX + 3.2, ry, 0];
-      const isCur = idx === activeK;
-      const isDone = idx <= activeK || t >= 0.62;
-
-      row.a.highlight = Math.max(row.a.highlight, isCur ? 1.0 : 0.45);
-      if (row.b) row.b.highlight = Math.max(row.b.highlight, isCur ? 1.0 : 0.45);
-
-      const nA = pushCarrier(instances, base.length, row.a, pA, dimColor, badgeFmt(row.av), isCur ? 0.95 : 0.72, [0.56, 0.56, 0.56]);
-      if (nA && beams.length < 150) beams.push({ from: row.a.pos, to: pA, via: [(row.a.pos[0] + pA[0]) * 0.5, Math.max(row.a.pos[1], ry) + 1.0, 0], arrow: isCur, color: dimColor, alpha: isCur ? 0.92 : 0.35 });
-
-      if (row.b) {
-        const nB = pushCarrier(instances, base.length, row.b, pB, [0.38, 0.78, 1.0], badgeFmt(row.bv), isCur ? 0.95 : 0.72, [0.56, 0.56, 0.56]);
-        if (nB && beams.length < 150) beams.push({ from: row.b.pos, to: pB, via: [(row.b.pos[0] + pB[0]) * 0.5, Math.max(row.b.pos[1], ry) + 1.0, 0], arrow: isCur, color: [0.38, 0.78, 1.0], alpha: isCur ? 0.92 : 0.35 });
-      }
-
-      if (t >= 0.26) {
-        const prodFade = smoothstep(0.26, 0.36, t);
-        const prodScale = isCur && t < 0.62 ? [0.72, 0.72, 0.72] : [0.56, 0.56, 0.56];
-        pushCarrier(instances, base.length, row.a, pProd, gold, "× " + badgeFmt(row.prod), (isDone ? 0.95 : 0.45) * prodFade, prodScale);
-        if (beams.length < 150) {
-          beams.push({ from: pA, to: pProd, arrow: false, color: gold, alpha: isCur ? 0.85 : 0.3 });
-          if (row.b) beams.push({ from: pB, to: pProd, arrow: isCur, color: gold, alpha: isCur ? 0.85 : 0.3 });
-        }
-      }
-
-      if (t >= 0.60) {
-        const sumActive = idx <= Math.min(displayed.length - 1, Math.floor(smoothstep(0.60, 0.92, t) * displayed.length));
-        if (sumActive) {
-          pushCarrier(instances, base.length, dst, pAcc, outColor, "Σ " + badgeFmt(row.acc), idx === activeK ? 0.98 : 0.82, idx === activeK ? [0.72, 0.72, 0.72] : [0.56, 0.56, 0.56]);
-          if (beams.length < 150) {
-            beams.push({ from: pProd, to: pAcc, arrow: true, color: outColor, alpha: 0.75 });
-            if (lastAccPos) beams.push({ from: lastAccPos, to: pAcc, arrow: true, color: outColor, alpha: 0.85 });
+      if (t < 0.86) {
+        displayed.forEach((row, idx) => {
+          row.a.highlight = Math.max(row.a.highlight, 0.65);
+          if (row.b) row.b.highlight = Math.max(row.b.highlight, 0.65);
+          const patchPos = [row.a.pos[0], row.a.pos[1], row.a.pos[2] + 1.05 * liftU];
+          const wStart = row.b ? row.b.pos : patchPos;
+          const wHover = wStart.map((v, m) => lerp(v, patchPos[m], liftU));
+          if (t < 0.26) {
+            pushCarrier(instances, base.length, row.b || row.a, wHover, [0.38, 0.78, 1.0], null, 0.85, [0.62, 0.62, 0.62]);
+          } else if (t < 0.64) {
+            const isCur = idx === activeMul;
+            const fused = idx < activeMul || (isCur && (mulPhase - activeMul) > 0.45);
+            const p = lerp(0, 1, collapseU);
+            const curPos = patchPos.map((v, m) => lerp(v, center[m], p));
+            pushCarrier(instances, base.length, row.a, curPos, fused ? gold : dimColor, isCur ? `${badgeFmt(row.av)}×${badgeFmt(row.bv)}=${badgeFmt(row.prod)}` : null, isCur ? 0.98 : 0.75, isCur ? [0.76, 0.76, 0.76] : [0.58, 0.58, 0.58]);
+          } else {
+            const pPos = patchPos.map((v, m) => lerp(v, center[m], collapseU));
+            if (collapseU < 0.85) {
+              pushCarrier(instances, base.length, row.a, pPos, gold, null, 0.8 * (1 - collapseU), [0.55, 0.55, 0.55]);
+            }
           }
-          lastAccPos = pAcc;
+        });
+      }
+      if (t >= 0.62) {
+        const flyPos = center.map((v, m) => lerp(v, dst.pos[m], sendU));
+        pushCarrier(instances, base.length, dst, flyPos, outColor, `Σ ${badgeFmt(finalTotal)}`, 0.96, [0.78, 0.78, 0.78]);
+        if (sendU > 0.05 && beams.length < 4) {
+          beams.push({ from: center, to: dst.pos, via: [(center[0] + dst.pos[0]) * 0.5, Math.max(center[1], dst.pos[1]) + 1.4, (center[2] + dst.pos[2]) * 0.5], arrow: true, color: outColor, alpha: 0.9 });
         }
       }
-    });
-
-    const curRow = displayed[Math.max(0, activeK)];
-    let stepLabel = "";
-    if (curRow && activeTarget) {
-      stepLabel = `k=${curRow.k}: ${badgeFmt(curRow.av)} × ${curRow.b ? badgeFmt(curRow.bv) : "1"} = ${badgeFmt(curRow.prod)}`;
-      if (t >= 0.60) stepLabel += `  →  Σ = ${badgeFmt(curRow.acc)}`;
-      annotations.push({
-        pos: [computeX, topY + 2.05, 0],
-        title: `${op.op_name.toUpperCase()}${terms.length > 7 ? ` (${terms.length} terms)` : ""} → ${activeTarget.id}[${activeTarget.c.join(",")}]`,
-        sub: stepLabel,
-        color: t >= 0.60 ? outColor : gold
-      });
+      const r = displayed[Math.max(0, activeMul)];
+      return t < 0.25 ? `Hover kernel onto ${N}-cell receptive field` : t < 0.62 ? `patch k=${r.k}: ${badgeFmt(r.av)} × ${badgeFmt(r.bv)} = ${badgeFmt(r.prod)}` : `Σ patch${biasLink ? " + bias" : ""} = ${badgeFmt(finalTotal)}`;
     }
 
-    if (t >= 0.64 && lastAccPos) {
-      let finalSource = lastAccPos;
+    // Matmul / Einsum / Linear: align row beside col -> collide pairs into products -> fold sum into output!
+    const stepY = 1.24;
+    const topY = ((N - 1) * stepY) * 0.5;
+    const alignU = easeInOutCubic(smoothstep(0.0, 0.26, t));
+    const mulPhase = smoothstep(0.26, 0.60, t) * N;
+    const activeMul = Math.min(N - 1, Math.floor(mulPhase));
+    const sumPhase = smoothstep(0.60, 0.86, t) * N;
+    const activeSum = Math.min(N - 1, Math.floor(sumPhase));
+    const sendU = easeInOutCubic(smoothstep(0.85, 0.985, t));
+
+    const midRowY = idx => topY - idx * stepY;
+
+    if (t < 0.26) {
+      // Stage 0: slide Row of A and Col of B seamlessly side-by-side in front of output!
+      displayed.forEach((row, idx) => {
+        const ry = midRowY(idx);
+        const pA = [computeX - 0.72, ry, 0], pB = [computeX + 0.72, ry, 0];
+        row.a.highlight = 0.85;
+        if (row.b) row.b.highlight = 0.85;
+        const posA = row.a.pos.map((v, m) => lerp(v, pA[m], alignU));
+        pushCarrier(instances, base.length, row.a, posA, dimColor, alignU > 0.55 ? badgeFmt(row.av) : null, 0.92, [0.62, 0.62, 0.62]);
+        if (row.b) {
+          const posB = row.b.pos.map((v, m) => lerp(v, pB[m], alignU));
+          pushCarrier(instances, base.length, row.b, posB, [0.38, 0.78, 1.0], alignU > 0.55 ? badgeFmt(row.bv) : null, 0.92, [0.62, 0.62, 0.62]);
+        }
+      });
+      return `Align row × col (${terms.length} pairs)`;
+    }
+
+    if (t < 0.60) {
+      // Stage 1: Each pair (a_k, b_k) smoothly collides inward at computeX into product p_k!
+      displayed.forEach((row, idx) => {
+        const ry = midRowY(idx);
+        row.a.highlight = idx === activeMul ? 1.0 : 0.45;
+        if (row.b) row.b.highlight = idx === activeMul ? 1.0 : 0.45;
+        if (idx < activeMul) {
+          pushCarrier(instances, base.length, row.a, [computeX, ry, 0], gold, `× ${badgeFmt(row.prod)}`, 0.88, [0.64, 0.64, 0.64]);
+        } else if (idx === activeMul) {
+          const subT = easeInOutCubic(Math.max(0, Math.min(1, mulPhase - activeMul)));
+          if (subT < 0.55) {
+            const kIn = subT / 0.55;
+            const posA = [lerp(computeX - 0.72, computeX, kIn), ry, 0];
+            const posB = [lerp(computeX + 0.72, computeX, kIn), ry, 0];
+            pushCarrier(instances, base.length, row.a, posA, dimColor, badgeFmt(row.av), 0.96, [0.64, 0.64, 0.64]);
+            if (row.b) pushCarrier(instances, base.length, row.b, posB, [0.38, 0.78, 1.0], badgeFmt(row.bv), 0.96, [0.64, 0.64, 0.64]);
+          } else {
+            const pop = 0.74 + 0.14 * Math.sin(((subT - 0.55) / 0.45) * Math.PI);
+            pushCarrier(instances, base.length, row.a, [computeX, ry, 0], gold, `${badgeFmt(row.av)}×${badgeFmt(row.bv)}=${badgeFmt(row.prod)}`, 0.98, [pop, pop, pop]);
+          }
+        } else {
+          pushCarrier(instances, base.length, row.a, [computeX - 0.72, ry, 0], dimColor, badgeFmt(row.av), 0.55, [0.54, 0.54, 0.54]);
+          if (row.b) pushCarrier(instances, base.length, row.b, [computeX + 0.72, ry, 0], [0.38, 0.78, 1.0], badgeFmt(row.bv), 0.55, [0.54, 0.54, 0.54]);
+        }
+      });
+      const r = displayed[activeMul];
+      return `k=${r.k}: ${badgeFmt(r.av)} × ${badgeFmt(r.bv)} = ${badgeFmt(r.prod)}`;
+    }
+
+    // Stage 2: Accumulator voxel sweeps downward absorbing products one by one, then flies to dst!
+    const sweepSub = Math.max(0, Math.min(1, sumPhase - activeSum));
+    const curY = activeSum < N - 1 && t < 0.85
+      ? lerp(midRowY(activeSum), midRowY(activeSum + 1), easeInOutCubic(sweepSub) * 0.2)
+      : midRowY(N - 1);
+    const curRow = displayed[activeSum];
+    const startAccPos = [computeX, midRowY(N - 1), 0];
+    const accPos = t < 0.85 ? [computeX, curY, 0] : startAccPos.map((v, m) => lerp(v, dst.pos[m], sendU));
+
+    if (t < 0.85) {
+      for (let idx = activeSum + 1; idx < N; idx++) {
+        const row = displayed[idx];
+        pushCarrier(instances, base.length, row.a, [computeX, midRowY(idx), 0], gold, badgeFmt(row.prod), 0.85, [0.60, 0.60, 0.60]);
+      }
       if (biasLink) {
         const bInst = instances[biasLink.k];
-        bInst.highlight = 0.85;
-        const pBias = [computeX + 3.2, topY - displayed.length * stepSpacing - 0.1, 0];
-        pushCarrier(instances, base.length, bInst, pBias, [1, 0.55, 0.25], "+b " + badgeFmt(toNum(bInst.value)), 0.92, [0.58, 0.58, 0.58]);
-        if (beams.length < 155) {
-          beams.push({ from: bInst.pos, to: pBias, arrow: true, color: [1, 0.55, 0.25], alpha: 0.75 });
-          beams.push({ from: lastAccPos, to: pBias, arrow: true, color: outColor, alpha: 0.8 });
-        }
-        finalSource = pBias;
+        bInst.highlight = 0.75;
+        const bDest = [computeX, midRowY(N - 1) - 1.15, 0];
+        const bPos = bInst.pos.map((v, m) => lerp(v, bDest[m], Math.min(1, smoothstep(0.60, 0.80, t))));
+        pushCarrier(instances, base.length, bInst, bPos, [1, 0.55, 0.25], `+b ${badgeFmt(biasVal)}`, 0.9, [0.58, 0.58, 0.58]);
       }
-      if (beams.length < 160) {
-        beams.push({ from: finalSource, to: dst.pos, via: [(finalSource[0] + dst.pos[0]) * 0.5, dst.pos[1] + 1.2, 0], arrow: true, color: outColor, alpha: 0.95 });
-      }
+    } else if (beams.length < 4) {
+      beams.push({ from: startAccPos, to: dst.pos, via: [(startAccPos[0] + dst.pos[0]) * 0.5, Math.max(startAccPos[1], dst.pos[1]) + 1.1, 0], arrow: true, color: outColor, alpha: 0.92 });
     }
-    return stepLabel || true;
+
+    const shownSum = t >= 0.83 ? finalTotal : curRow.acc;
+    pushCarrier(instances, base.length, dst, accPos, outColor, `Σ ${badgeFmt(shownSum)}`, 0.98, [0.78, 0.78, 0.78]);
+    const prevAcc = activeSum > 0 ? displayed[activeSum - 1].acc : 0;
+    return activeSum === 0
+      ? `Σ start = ${badgeFmt(curRow.prod)}`
+      : t >= 0.83 && biasLink
+      ? `Σ ${badgeFmt(runningSum)} + bias ${badgeFmt(biasVal)} = ${badgeFmt(finalTotal)}`
+      : `Σ = ${badgeFmt(prevAcc)} + ${badgeFmt(curRow.prod)} = ${badgeFmt(curRow.acc)}`;
   }
 
-  function stagePointArithmetic(prep, instances, beams, annotations, t) {
-    const { base, targetLinks, activeOutIdx, activeDep, activeTarget, computeX, op } = prep;
+  function stagePointArithmetic(prep, instances, beams, t) {
+    const { base, out, targetLinks, activeOutIdx, activeDep, computeX, op } = prep;
     if (activeOutIdx == null || !targetLinks.length) return false;
     const dst = instances[activeOutIdx];
     const inputs = targetLinks.slice(0, 3);
-    const gapY = 1.25;
-    const topY = ((inputs.length - 1) * gapY) * 0.5;
-    const gatherU = easeInOutCubic(smoothstep(0.05, 0.42, t));
-    const sendU = easeInOutCubic(smoothstep(0.55, 0.92, t));
-    const pOp = [computeX + 0.9, 0, 0];
+    const n = op.op_name;
+    const sym = opGlyph(n);
+    const resVal = activeDep && Number.isFinite(activeDep.calculated) ? activeDep.calculated : toNum(dst.value);
 
-    inputs.forEach((l, idx) => {
-      const src = instances[l.k];
-      src.highlight = Math.max(src.highlight, 0.85);
-      const pSlot = [computeX - 1.5, topY - idx * gapY, 0];
-      const curPos = t < 0.44 ? src.pos.map((v, m) => lerp(v, pSlot[m], gatherU)) : pSlot;
-      pushCarrier(instances, base.length, src, curPos, l.role === "condition" || l.role === "mask" ? [0.8, 0.5, 1] : dimColor, src.text, 0.92, [0.58, 0.58, 0.58]);
-      if (beams.length < 155) {
-        beams.push({ from: src.pos, to: pSlot, via: [(src.pos[0] + pSlot[0]) * 0.5, Math.max(src.pos[1], pSlot[1]) + 0.8, 0], arrow: t < 0.48, color: dimColor, alpha: 0.72 });
-        if (t >= 0.36) beams.push({ from: pSlot, to: pOp, arrow: true, color: gold, alpha: 0.85 });
-      }
-    });
+    // Unary ops (1 input, not glu): smooth morph wave directly from input to output!
+    if (inputs.length === 1 && n !== "glu") {
+      const waveU = easeInOutCubic(smoothstep(0.06, 0.92, t));
+      const { k } = inputs[0];
+      const src = instances[k];
+      src.highlight = 0.9;
+      const mid = [(src.pos[0] + dst.pos[0]) * 0.5, Math.max(src.pos[1], dst.pos[1]) + 1.0, (src.pos[2] + dst.pos[2]) * 0.5];
+      const oneMinus = 1 - waveU;
+      const pos = [
+        oneMinus * oneMinus * src.pos[0] + 2 * oneMinus * waveU * mid[0] + waveU * waveU * dst.pos[0],
+        oneMinus * oneMinus * src.pos[1] + 2 * oneMinus * waveU * mid[1] + waveU * waveU * dst.pos[1],
+        oneMinus * oneMinus * src.pos[2] + 2 * oneMinus * waveU * mid[2] + waveU * waveU * dst.pos[2],
+      ];
+      const morphed = waveU >= 0.48;
+      const label = morphed ? `${sym}=${badgeFmt(resVal)}` : badgeFmt(toNum(src.value));
+      pushCarrier(instances, base.length, morphed ? dst : src, pos, morphed ? outColor : gold, label, 0.96, [0.76, 0.76, 0.76]);
+      if (beams.length < 4) beams.push({ from: src.pos, to: dst.pos, via: mid, arrow: true, color: morphed ? outColor : gold, alpha: 0.85 });
+      return `${sym}(${badgeFmt(toNum(src.value))}) = ${badgeFmt(resVal)}`;
+    }
 
-    if (t >= 0.36) {
-      const sym = opGlyph(op.op_name);
-      const resVal = activeDep && Number.isFinite(activeDep.calculated) ? L.fmt(activeDep.calculated) : dst.text;
-      pushCarrier(instances, base.length, dst, pOp, gold, `${sym} = ${resVal}`, 0.98, [0.76, 0.76, 0.76]);
-    }
-    if (t >= 0.55) {
-      const flyPos = pOp.map((v, m) => lerp(v, dst.pos[m], sendU));
-      pushCarrier(instances, base.length, dst, flyPos, outColor, dst.text, 0.92, [0.64, 0.64, 0.64]);
-      if (beams.length < 160) {
-        beams.push({ from: pOp, to: dst.pos, via: [(pOp[0] + dst.pos[0]) * 0.5, dst.pos[1] + 1.0, 0], arrow: true, color: outColor, alpha: 0.95 });
-      }
-    }
-    if (activeDep && activeTarget) {
-      annotations.push({
-        pos: [computeX, topY + 1.65, 0],
-        title: `${op.op_name.toUpperCase()} → ${activeTarget.id}[${activeTarget.c.join(",")}]`,
-        sub: `${activeDep.formula} = ${Number.isFinite(activeDep.calculated) ? L.fmt(activeDep.calculated) : dst.text}`,
-        color: gold
+    // Binary / Ternary ops: operands smoothly glide inward to collide at computeX -> fuse into result -> land in dst!
+    const gatherU = easeInOutCubic(smoothstep(0.04, 0.40, t));
+    const fuseU = easeInOutCubic(smoothstep(0.40, 0.64, t));
+    const sendU = easeInOutCubic(smoothstep(0.64, 0.96, t));
+    const pCenter = [computeX, 0, 0];
+
+    if (t < 0.58) {
+      inputs.forEach((l, idx) => {
+        const src = instances[l.k];
+        src.highlight = 0.9;
+        const spreadY = inputs.length === 2 ? (idx === 0 ? 0.68 : -0.68) : (1 - idx) * 0.9;
+        const pHold = [computeX, spreadY, 0];
+        const pos = t < 0.40 ? src.pos.map((v, m) => lerp(v, pHold[m], gatherU)) : pHold.map((v, m) => lerp(v, pCenter[m], fuseU));
+        pushCarrier(instances, base.length, src, pos, l.role === "condition" || l.role === "mask" ? [0.8, 0.5, 1] : dimColor, badgeFmt(toNum(src.value)), 0.94, [0.66, 0.66, 0.66]);
       });
     }
-    return true;
+    if (t >= 0.50) {
+      const flyPos = pCenter.map((v, m) => lerp(v, dst.pos[m], sendU));
+      pushCarrier(instances, base.length, dst, flyPos, outColor, `${sym} = ${badgeFmt(resVal)}`, 0.98, [0.78, 0.78, 0.78]);
+      if (sendU > 0.05 && beams.length < 4) {
+        beams.push({ from: pCenter, to: dst.pos, via: [(computeX + dst.pos[0]) * 0.5, dst.pos[1] + 0.9, 0], arrow: true, color: outColor, alpha: 0.9 });
+      }
+    }
+    return activeDep ? `${activeDep.formula} = ${badgeFmt(resVal)}` : `${sym} = ${badgeFmt(resVal)}`;
   }
 
-  function stageReduceSoftmaxNormScan(prep, instances, beams, annotations, boxes, t) {
-    const { base, targetLinks, activeOutIdx, activeDep, activeTarget, computeX, kind, op } = prep;
+  function stageReduceSoftmaxNormScan(prep, instances, beams, t) {
+    const { base, targetLinks, activeOutIdx, activeDep, computeX, kind, op } = prep;
     if (activeOutIdx == null || !targetLinks.length) return false;
     const dst = instances[activeOutIdx];
     const items = targetLinks.filter(l => !["scale", "bias", "running mean", "running variance"].includes(l.role));
-    const shown = items.length <= 7 ? items : [...items.slice(0, 5), ...items.slice(-2)];
-    const stepY = 1.38, topY = ((shown.length - 1) * stepY) * 0.5;
+    const shown = items.length <= 8 ? items : [...items.slice(0, 6), ...items.slice(-2)];
+    const N = shown.length;
     const n = op.op_name;
 
     if (kind === "softmax") {
@@ -1159,84 +1204,76 @@
       const exps = vals.map(v => Math.exp(v - m));
       const sumExp = exps.reduce((a, b) => a + b, 0);
       const stage = Math.min(4, Math.floor(t * 5));
-      const hubPos = [computeX + 2.1, 0, 0];
+      const stepX = 1.35, startX = computeX - ((N - 1) * stepX) * 0.5;
+      const pullU = easeInOutCubic(smoothstep(0.0, 0.16, t));
+      const sendU = easeInOutCubic(smoothstep(0.80, 0.98, t));
+
       shown.forEach((l, idx) => {
         const src = instances[l.k];
         const v = toNum(src.value);
         const isMax = Math.abs(v - m) < 1e-7;
         src.highlight = Math.max(src.highlight, stage === 0 && isMax ? 1.0 : 0.65);
-        const ry = topY - idx * stepY;
-        const pMid = [computeX - 2.3, ry, 0];
-        let badge = badgeFmt(v), col = dimColor;
-        if (stage === 1) { badge = `−m ${badgeFmt(v - m)}`; col = gold; }
-        else if (stage >= 2) { badge = `e ${badgeFmt(Math.exp(v - m))}`; col = [1, 0.45, 0.72]; }
-        pushCarrier(instances, base.length, src, pMid, col, badge, 0.92, [0.54, 0.54, 0.54]);
-        if (beams.length < 155) {
-          beams.push({ from: src.pos, to: pMid, arrow: stage <= 1, color: col, alpha: 0.68 });
-          if (stage >= 2) beams.push({ from: pMid, to: hubPos, arrow: stage === 3, color: [1, 0.35, 0.62], alpha: 0.75 });
-        }
+        const rowSlot = [startX + idx * stepX, 0.5, 1.35];
+        const basePos = t < 0.16 ? src.pos.map((x0, q) => lerp(x0, rowSlot[q], pullU)) : rowSlot;
+        const pos = t >= 0.80 && l.k === targetLinks.find(x => Math.abs(toNum(instances[x.k].value) - toNum(dst.value)) >= 0)?.k
+          ? basePos : basePos;
+        let badge = badgeFmt(v), col = dimColor, sc = [0.64, 0.64, 0.64];
+        if (stage === 0 && isMax) { col = gold; badge = `max ${badgeFmt(m)}`; sc = [0.78, 0.78, 0.78]; }
+        else if (stage === 1) { badge = badgeFmt(v - m); col = gold; }
+        else if (stage === 2) { const ev = Math.exp(v - m); badge = `e:${badgeFmt(ev)}`; col = [1, 0.45, 0.72]; const kS = Math.max(0.45, Math.min(0.92, 0.5 + 0.4 * (ev / Math.max(sumExp, 1e-5)))); sc = [kS, kS, kS]; }
+        else if (stage === 3) { badge = `÷${badgeFmt(sumExp)}`; col = [1, 0.35, 0.65]; }
+        else if (stage >= 4) { const prob = Math.exp(v - m) / Math.max(sumExp, 1e-9); badge = badgeFmt(prob); col = outColor; }
+        pushCarrier(instances, base.length, src, t >= 0.82 && Math.abs(Math.exp(v - m) / Math.max(sumExp, 1e-9) - toNum(dst.value)) < 1e-4 ? basePos.map((x0, q) => lerp(x0, dst.pos[q], sendU)) : pos, col, badge, 0.94, sc);
       });
-      const hubLabel = stage === 0 ? `max = ${badgeFmt(m)}` : stage === 1 ? `shift (x−${badgeFmt(m)})` : stage === 2 ? `exp(x−m)` : stage === 3 ? `Σexp = ${badgeFmt(sumExp)}` : `÷ ${badgeFmt(sumExp)}`;
-      pushCarrier(instances, base.length, dst, hubPos, [1, 0.3, 0.6], hubLabel, 0.96, [0.76, 0.76, 0.76]);
-      if (stage >= 4 && beams.length < 160) {
-        beams.push({ from: hubPos, to: dst.pos, arrow: true, color: outColor, alpha: 0.95 });
+      if (stage === 3) {
+        pushCarrier(instances, base.length, dst, [computeX, -1.1, 1.35], [1, 0.3, 0.6], `Σexp = ${badgeFmt(sumExp)}`, 0.98, [0.78, 0.78, 0.78]);
       }
-      if (activeTarget) {
-        annotations.push({ pos: [computeX, topY + 2.0, 0], title: `${n.toUpperCase()} (${["find max", "shift", "exp", "sum exp", "÷ sum"][stage]})`, sub: `max=${badgeFmt(m)} · Σexp=${badgeFmt(sumExp)} → ${badgeFmt(toNum(dst.value))}`, color: [1, 0.35, 0.65] });
-      }
-      return true;
+      return [`find row max = ${badgeFmt(m)}`, `shift: x − ${badgeFmt(m)}`, `exp(x − m)`, `sum Σexp = ${badgeFmt(sumExp)}`, `normalize: exp ÷ ${badgeFmt(sumExp)} = ${badgeFmt(toNum(dst.value))}`][stage];
     }
 
     if (kind === "reduce" || kind === "normalize" || kind === "scan") {
+      // Accumulation wave rolling through group elements
       const isMean = n === "mean" || n === "nanmean" || kind === "normalize";
       const isProd = n.includes("prod");
       const isMin = n.includes("min");
       const isMax = n.includes("max");
-      let acc = isProd ? 1 : isMin ? Infinity : isMax ? -Infinity : 0;
-      const activeIdx = Math.min(shown.length - 1, Math.floor(smoothstep(0.15, 0.85, t) * shown.length));
+      const sym = isProd ? "Π" : isMin ? "min" : isMax ? "max" : "Σ";
+      const vals = items.map(l => toNum(instances[l.k].value));
+      let running = isProd ? 1 : isMin ? Infinity : isMax ? -Infinity : 0;
+      const shownAccs = shown.map(l => {
+        const v = toNum(instances[l.k].value);
+        if (isProd) running *= v;
+        else if (isMin) running = Math.min(running, v);
+        else if (isMax) running = Math.max(running, v);
+        else running += v;
+        return running;
+      });
+
+      const sweep = smoothstep(0.08, 0.78, t) * (N - 1);
+      const curIdx = Math.min(N - 1, Math.floor(sweep));
+      const frac = sweep - curIdx;
+      const sendU = easeInOutCubic(smoothstep(0.78, 0.98, t));
+
       shown.forEach((l, idx) => {
         const src = instances[l.k];
-        const v = toNum(src.value);
-        if (isProd) acc *= v;
-        else if (isMin) acc = Math.min(acc, v);
-        else if (isMax) acc = Math.max(acc, v);
-        else acc += v;
-        const ry = topY - idx * stepY;
-        const pIn = [computeX - 2.4, ry, 0];
-        const pAcc = [computeX + 1.1, ry, 0];
-        const isCur = idx === activeIdx;
-        src.highlight = Math.max(src.highlight, isCur ? 0.95 : 0.45);
-        pushCarrier(instances, base.length, src, pIn, dimColor, badgeFmt(v), isCur ? 0.95 : 0.65, [0.54, 0.54, 0.54]);
-        if (beams.length < 155) beams.push({ from: src.pos, to: pIn, arrow: isCur, color: dimColor, alpha: isCur ? 0.85 : 0.32 });
-        if (t >= 0.22 && idx <= activeIdx) {
-          const sym = isProd ? "Π" : isMin ? "min" : isMax ? "max" : "Σ";
-          pushCarrier(instances, base.length, dst, pAcc, gold, `${sym} ${badgeFmt(acc)}`, isCur ? 0.98 : 0.72, isCur ? [0.68, 0.68, 0.68] : [0.52, 0.52, 0.52]);
-          if (beams.length < 155) beams.push({ from: pIn, to: pAcc, arrow: true, color: gold, alpha: 0.75 });
-          if (idx > 0 && beams.length < 155) beams.push({ from: [computeX + 1.1, topY - (idx - 1) * stepY, 0], to: pAcc, arrow: true, color: outColor, alpha: 0.7 });
+        if (idx > curIdx) {
+          src.highlight = Math.max(src.highlight, idx === curIdx + 1 ? 0.9 : 0.55);
+        } else {
+          src.alpha = Math.min(src.alpha, 0.28);
         }
       });
-      if (t >= 0.72) {
-        const pLast = [computeX + 1.1, topY - Math.min(activeIdx, shown.length - 1) * stepY, 0];
-        if (isMean) {
-          const pNorm = [computeX + 3.4, 0, 0];
-          pushCarrier(instances, base.length, dst, pNorm, outColor, kind === "normalize" ? `(x−μ)/σ → ${badgeFmt(toNum(dst.value))}` : `÷${items.length} = ${badgeFmt(toNum(dst.value))}`, 0.96, [0.68, 0.68, 0.68]);
-          if (beams.length < 158) {
-            beams.push({ from: pLast, to: pNorm, arrow: true, color: outColor, alpha: 0.85 });
-            beams.push({ from: pNorm, to: dst.pos, arrow: true, color: outColor, alpha: 0.95 });
-          }
-        } else if (beams.length < 160) {
-          beams.push({ from: pLast, to: dst.pos, arrow: true, color: outColor, alpha: 0.95 });
-        }
-      }
-      if (activeDep && activeTarget) {
-        annotations.push({
-          pos: [computeX, topY + 2.0, 0],
-          title: `${n.toUpperCase()} → ${activeTarget.id}[${activeTarget.c.join(",")}]`,
-          sub: activeDep.steps[Math.min(activeDep.steps.length - 1, Math.floor(t * activeDep.steps.length))] || `${activeDep.formula} → ${dst.text}`,
-          color: outColor
-        });
-      }
-      return true;
+
+      const p0 = instances[shown[curIdx].k].pos;
+      const p1 = curIdx < N - 1 ? instances[shown[curIdx + 1].k].pos : p0;
+      const rollPos = t < 0.78 ? p0.map((v, m) => lerp(v, p1[m], frac)) : p1.map((v, m) => lerp(v, dst.pos[m], sendU));
+      const totalAll = vals.reduce((a, b) => isProd ? a * b : isMin ? Math.min(a, b) : isMax ? Math.max(a, b) : a + b, isProd ? 1 : isMin ? Infinity : isMax ? -Infinity : 0);
+      const curVal = t >= 0.78 ? toNum(dst.value) : shownAccs[curIdx];
+      const badge = t >= 0.78 && isMean
+        ? (kind === "normalize" ? `(x−μ)/σ=${badgeFmt(curVal)}` : `÷${items.length}=${badgeFmt(curVal)}`)
+        : `${sym} ${badgeFmt(curVal)}`;
+      pushCarrier(instances, base.length, dst, [rollPos[0], rollPos[1] + 0.55 * Math.sin(frac * Math.PI), rollPos[2] + 0.65], t >= 0.78 ? outColor : gold, badge, 0.98, [0.78, 0.78, 0.78]);
+      if (t >= 0.78 && beams.length < 4) beams.push({ from: p1, to: dst.pos, via: [(p1[0] + dst.pos[0]) * 0.5, Math.max(p1[1], dst.pos[1]) + 1.1, 0], arrow: true, color: outColor, alpha: 0.88 });
+      return activeDep?.steps[Math.min((activeDep.steps.length || 1) - 1, Math.floor(t * (activeDep.steps.length || 1)))] || `${sym} = ${badgeFmt(t >= 0.78 ? toNum(dst.value) : totalAll)}`;
     }
     return false;
   }
@@ -1265,9 +1302,7 @@
       move,
       focus,
       op,
-      computeX,
       activeOutIdx,
-      activeDep,
       activeTarget,
       pathNote
     } = prep;
@@ -1287,15 +1322,15 @@
     if (active && !move) {
       for (const j of out) {
         const v = instances[j],
-          reveal = kind === "source" ? smoothstep(0, .8, t) : smoothstep(.58, .96, t);
-        v.alpha = .24 + .76 * reveal;
-        v.scale = Array(3).fill(.72 + .28 * reveal);
+          reveal = kind === "source" ? smoothstep(0, .8, t) : smoothstep(.62, .96, t);
+        v.alpha = .2 + .8 * reveal;
+        v.scale = Array(3).fill(.76 + .24 * reveal);
       }
     }
 
-    // Broadcast expansion ghost plane overlay (shows replicated singleton axes cleanly)
+    // Broadcast expansion ghost plane overlay (clean sheet extrusion)
     if (fxActive) {
-      stageBroadcastOverlay(trace, prep, instances, beams, annotations, t, opts.factorMode);
+      stageBroadcastOverlay(trace, prep, instances, beams, t, opts.factorMode);
     }
 
     // Receptive field wireframe box for window (conv/pool) ops
@@ -1319,16 +1354,21 @@
     let activeStep = "";
     if (fxActive) {
       if (move && links.length) {
-        stageMoveAnimation(prep, instances, beams, annotations, boxes, t, u);
+        const res = stageMoveAnimation(prep, instances, beams, annotations, boxes, t, u);
         handledExplicit = true;
+        if (typeof res === "string") activeStep = res;
       } else if (["contract", "window"].includes(kind) && opts.scope !== "all") {
-        const res = stageContractOrWindowSumProduct(prep, instances, beams, annotations, boxes, t, u);
+        const res = stageContractOrWindowSumProduct(prep, instances, beams, t);
         handledExplicit = Boolean(res);
         if (typeof res === "string") activeStep = res;
       } else if (kind === "point" && opts.scope !== "all") {
-        handledExplicit = stagePointArithmetic(prep, instances, beams, annotations, t);
+        const res = stagePointArithmetic(prep, instances, beams, t);
+        handledExplicit = Boolean(res);
+        if (typeof res === "string") activeStep = res;
       } else if (["reduce", "softmax", "normalize", "scan"].includes(kind) && opts.scope !== "all") {
-        handledExplicit = stageReduceSoftmaxNormScan(prep, instances, beams, annotations, boxes, t);
+        const res = stageReduceSoftmaxNormScan(prep, instances, beams, t);
+        handledExplicit = Boolean(res);
+        if (typeof res === "string") activeStep = res;
       }
     }
 
@@ -1336,17 +1376,17 @@
     if (fxActive && opts.scope === "selected" && activeOutIdx != null && !move && targetLinks.length) {
       const activeIn = new Set(targetLinks.map(l => l.k));
       for (const k of inList) {
-        if (!activeIn.has(k)) instances[k].alpha = Math.min(instances[k].alpha, 0.34);
+        if (!activeIn.has(k)) instances[k].alpha = Math.min(instances[k].alpha, 0.24);
       }
     }
 
-    // Fallback & global/scatter/index/order/attention directional choreography
+    // Clean fallback for pooling/order/index/scatter/attention/global scope
     if (!handledExplicit && active) {
       for (const link of links) {
         const { k, j, role } = link, src = instances[k], dst = instances[j];
         let pulse = Math.sin(Math.max(0.15, t) * Math.PI);
         if (kind === "index" || kind === "scatter") {
-          if (role.includes("index") || role === "mask") pulse = stage === 0 ? 1 : .28;
+          if (role.includes("index") || role === "mask") pulse = stage === 0 ? 1 : .25;
           else if (stage === 0) pulse = 0.08;
         }
         if (kind === "attention") {
@@ -1358,8 +1398,8 @@
             pulse = 1;
             src.scale = [1.14, 1.14, 1.14];
           } else if (role === "candidate") {
-            pulse *= .22;
-            if (fxActive) src.alpha = .32;
+            pulse *= .18;
+            if (fxActive) src.alpha = .22;
           }
         }
         const isCollision = collisions.has(j);
@@ -1367,29 +1407,20 @@
           role.includes("index") || role === "mask" || role === "condition" ? [.8, .5, 1] :
           role === "winner" ? [1, .84, .2] : gold;
         const via = [(src.pos[0] + dst.pos[0]) * 0.5, Math.max(src.pos[1], dst.pos[1]) + 1.1, (src.pos[2] + dst.pos[2]) * 0.5];
-        if (beams.length < 160) {
-          beams.push({ from: src.pos, to: dst.pos, via, arrow: true, color, alpha: .2 + .78 * pulse });
+        if (beams.length < 48 && (j === activeOutIdx || links.length <= 24 || role.includes("index") || isCollision)) {
+          beams.push({ from: src.pos, to: dst.pos, via, arrow: true, color, alpha: .25 + .72 * pulse });
         }
-        src.highlight = Math.max(src.highlight, pulse * .75);
+        src.highlight = Math.max(src.highlight, pulse * .78);
         if (fxActive && isCollision && stage === 1) dst.highlight = Math.max(dst.highlight, .92);
-        if (fxActive && pulse > .32 && instances.length < base.length + 72) {
+        if (fxActive && pulse > .28 && (j === activeOutIdx || instances.length < base.length + 40)) {
           const oneMinus = 1 - u;
           const pos = [
             oneMinus * oneMinus * src.pos[0] + 2 * oneMinus * u * via[0] + u * u * dst.pos[0],
             oneMinus * oneMinus * src.pos[1] + 2 * oneMinus * u * via[1] + u * u * dst.pos[1],
             oneMinus * oneMinus * src.pos[2] + 2 * oneMinus * u * via[2] + u * u * dst.pos[2],
           ];
-          pushCarrier(instances, base.length, src, pos, color, j === activeOutIdx ? src.text : null, 0.85, j === activeOutIdx ? [0.6, 0.6, 0.6] : [0.4, 0.4, 0.4]);
+          pushCarrier(instances, base.length, src, pos, color, j === activeOutIdx ? badgeFmt(toNum(src.value)) : null, 0.9, j === activeOutIdx ? [0.7, 0.7, 0.7] : [0.45, 0.45, 0.45]);
         }
-      }
-      if (fxActive && activeTarget && activeDep && opts.scope !== "all") {
-        const sTxt = activeDep.steps[Math.min(activeDep.steps.length - 1, Math.floor(t * activeDep.steps.length))] || "";
-        annotations.push({
-          pos: [computeX, 2.8, 0],
-          title: `${op.op_name.toUpperCase()} → ${activeTarget.id}[${activeTarget.c.join(",")}]`,
-          sub: sTxt || activeDep.formula,
-          color: gold
-        });
       }
     }
 

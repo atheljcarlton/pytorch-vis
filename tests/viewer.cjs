@@ -168,15 +168,15 @@ for (const name of ["glu", "erf", "logsumexp", "atan2", "clamp", "var", "std", "
   assert(Number.isFinite(info.calculated), `Expected exact calculation for ${name}`);
 }
 
-// Verify scalar-level product & sum compute ladder on matmul/point/reduce
+// Verify seamless scalar-level product & sum choreography on matmul/point
 const mmRun = runs.matmul;
 const mmOp = mmRun.ops.find(o => o.ir?.kind === "contract");
 const mmMid = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.5, { scope: "selected" });
-assert(mmMid.instances.some(v => v.ghost && v.badge?.startsWith("× ")), "Expected scalar product nodes at t=0.5");
-assert(mmMid.annotations.length > 0, "Expected compute zone annotation on matmul");
-assert(mmMid.beams.some(b => b.arrow), "Expected directional arrow beams");
-const mmSum = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.8, { scope: "selected" });
-assert(mmSum.instances.some(v => v.ghost && v.badge?.startsWith("Σ ")), "Expected running sum nodes at t=0.8");
+assert(mmMid.instances.some(v => v.ghost && v.badge?.includes("×")), "Expected scalar product node at t=0.5");
+assert(mmMid.activeStep.includes("×"), "Expected live product equation in activeStep");
+const mmSum = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.88, { scope: "selected" });
+assert(mmSum.instances.some(v => v.ghost && v.badge?.startsWith("Σ ")), "Expected running sum node at t=0.88");
+assert(mmSum.beams.some(b => b.arrow), "Expected directional arrow into destination");
 
 const addPt = PTVisLayout.buildOpScene(br, addOp.id, 0.5, { scope: "selected" });
 assert(addPt.instances.some(v => v.ghost && v.badge?.startsWith("+ = ")), "Expected scalar operator node on add");

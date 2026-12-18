@@ -773,7 +773,7 @@
           const v = insts[i];
           const isBadge = Boolean(v.badge || v.showText);
           if (!drawRegular && !isBadge) continue;
-          if ((v.alpha ?? 1) < 0.25 && !isBadge) continue;
+          if ((v.alpha ?? 1) < 0.45 && !isBadge) continue;
           if (v.ghost && !isBadge) continue;
           const p = projectPoint(v.pos, vp, cw, ch);
           if (!p) continue;
@@ -781,7 +781,7 @@
           if (approxSize < (isBadge ? 6 : 16)) continue;
           projected.push({ v, p, rad: approxSize * 0.42, isBadge });
         }
-        projected.sort((a, b) => (b.isBadge - a.isBadge) || (a.p.depth - b.p.depth));
+        projected.sort((a, b) => (a.isBadge - b.isBadge) || (a.p.depth - b.p.depth));
         const placed = [];
         for (const item of projected) {
           const { v, p, rad, isBadge } = item;
