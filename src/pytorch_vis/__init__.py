@@ -10,7 +10,8 @@ import torch
 import torch.nn as nn
 
 from .animation_ir import register_semantics
-from .contractions import einsum_plan, contraction_terms
+from .contractions import einsum_plan, contraction_terms, contraction_paths
+from .coverage import discover_aten_surface
 from .storage import offset
 from .runner import run_live_code
 from .server import WEB_DIR, create_app, serve_session
@@ -23,6 +24,8 @@ __all__ = [
     "register_semantics",
     "einsum_plan",
     "contraction_terms",
+    "contraction_paths",
+    "discover_aten_surface",
     "offset",
     "TraceSession",
     "trace",
@@ -30,6 +33,7 @@ __all__ = [
     "show",
     "launch_ide",
     "export_html",
+    "export_gallery",
     "run_live_code",
     "snapshot_tensor",
     "create_app",
@@ -95,11 +99,31 @@ def export_html(
     if src_code is None and isinstance(session_or_dict, TraceSession):
         src_code = session_or_dict.source_code or ""
 
+    return _export(
+        dict(mode="trace", code=src_code or "", trace=trace_dict, presets=[]), output_path
+    )
+
+
+def export_gallery(
+    entries: list[dict[str, Any]], output_path: str | pathlib.Path, *, initial: str | None = None
+) -> pathlib.Path:
+    """Bundle pre-recorded, selectable examples with no code execution during playback."""
+    if not entries or len(set(x["id"] for x in entries)) != len(entries):
+        raise ValueError("Provide one or more uniquely identified traces")
+    initial = initial or entries[0]["id"]
+    if not any(x["id"] == initial for x in entries):
+        raise ValueError("Initial example is missing")
+    return _export(dict(mode="gallery", initial=initial, presets=entries), output_path)
+
+
+def _export(data: dict[str, Any], output_path: str | pathlib.Path) -> pathlib.Path:
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
     js_files = [
         "factorization.js",
         "lineage.js",
+        "domains.js",
+        "scalar_program.js",
         "inspector.js",
         "voxel_layout.js",
         "webgl_engine.js",
@@ -109,15 +133,7 @@ def export_html(
         f"// === {fn} ===\n" + (WEB_DIR / fn).read_text(encoding="utf-8") for fn in js_files
     )
 
-    bootstrap = json.dumps(
-        {
-            "mode": "trace",
-            "code": src_code or "",
-            "trace": trace_dict,
-            "presets": [],
-        },
-        allow_nan=False,
-    ).replace("<", "\\u003c")
+    bootstrap = json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
 
     html = html.replace(
         '<link rel="stylesheet" href="/static/style.css">',

@@ -177,6 +177,36 @@ def schema_args(
 
 def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
     n, key, a = op["op_name"], op["op_full"], op["arguments"]
+    if key in {"aten._local_scalar_dense.default", "aten.is_coalesced.default"} and "scalar" in op:
+        return "observe", "exact", "Python scalar result"
+    if (
+        key.startswith("aten._to_sparse")
+        and ins
+        and ins[0]["layout"] == "strided"
+        and outs
+        and outs[0].get("sparse")
+    ):
+        return "sparsify", "symbolic", "Logical value and observed sparse coordinates"
+    if key in (
+        "aten.linalg_qr.default",
+        "aten._linalg_svd.default",
+        "aten.linalg_cholesky_ex.default",
+        "aten.cholesky.default",
+        "aten.linalg_inv_ex.default",
+        "aten.linalg_inv.default",
+        "aten.linalg_solve_ex.default",
+        "aten._linalg_solve_ex.default",
+        "aten.linalg_solve.default",
+        "aten.linalg_eigh.default",
+        "aten._linalg_eigh.default",
+        "aten.linalg_eig.default",
+    ) and len(outs) >= 1:
+        if len(outs) >= 2 or n in {"linalg_inv", "cholesky"}:
+            return (
+                "decompose",
+                "partial",
+                "Reconstruction identity only. No solver steps or factor lineage inferred",
+            )
     if not key.startswith("aten.") or not outs:
         return "opaque", "unsupported", "External namespace or no observable tensor result"
     if n in {
@@ -197,7 +227,10 @@ def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
             return "sparse", "compositional", "Sparse structural explanation. Duplicate indices add"
     if any(t["layout"] != "strided" for t in ins + outs):
         return "opaque", "partial", "Sparse or nested layout. Structure only"
-    if any(k.startswith("out") and isinstance(v, dict) for k, v in a.items()):
+    if any(
+        k.startswith("out") and isinstance(v, dict) and v.get("tensor") in op["writes"]
+        for k, v in a.items()
+    ):
         return "opaque", "partial", "Explicit output buffer"
     if key in ("aten.view.dtype", "aten.view_copy.dtype"):
         return "bytes", "symbolic", "Byte overlap in logical source storage"
@@ -206,7 +239,7 @@ def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
     if n == "narrow" and isinstance(a.get("start"), dict):
         return "opaque", "partial", "Tensor-valued narrow start"
     if key == "aten.repeat_interleave.Tensor":
-        return "source", "partial", "Observed repeat index expansion"
+        return "repeats", "symbolic", "Prefix counts determine the repeated index"
     if n == "repeat_interleave":
         if op["attrs"].get("repeat_map"):
             return "map", "exact", "Element repetition via observed index map"
@@ -215,6 +248,8 @@ def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
         return "map", "exact", ""
     if n == "fill" and isinstance(a.get("value"), dict):
         return "point", "exact", "Fill from scalar tensor"
+    if n == "normal" and op["writes"] and len(ins) == 1:
+        return "source", "exact", "Observed draw only. No RNG replay"
     if n in SOURCE:
         if n in {"normal", "bernoulli", "multinomial", "poisson", "_standard_gamma"} and ins:
             return "source", "partial", "Observed sample. Distribution dependencies omitted"
@@ -287,6 +322,31 @@ def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
         return "point", "exact", ""
     if n in LINEAR:
         return "contract", "compositional", "Conceptual product and sum order"
+    if n in {
+        "nll_loss_forward",
+        "nll_loss2d_forward",
+        "nll_loss_backward",
+        "nll_loss2d_backward",
+        "binary_cross_entropy",
+        "binary_cross_entropy_backward",
+    }:
+        return (
+            "loss",
+            "compositional",
+            "Class or element contributions with the specified reduction",
+        )
+    if n == "convolution_backward" and not a.get("transposed"):
+        return "conv_vjp", "compositional", "Gradient products by spatial index"
+    if n in {"native_layer_norm_backward", "native_batch_norm_backward"}:
+        return "norm_vjp", "compositional", "VJP using the saved normalization statistics"
+    if n in {"im2col", "col2im"}:
+        return "patch", "exact", "Strided window coordinates"
+    if n in {"grid_sampler_2d", "grid_sampler_3d"} and a.get("interpolation_mode") in (0, 1):
+        return "grid", "compositional", "Grid coordinates and boundary weights"
+    if n in {"masked_scatter", "bucketize", "searchsorted"} and not a.get("sorter"):
+        return "route", "symbolic", "Observed mask or ordered comparison domain"
+    if n in {"_prelu_kernel", "_prelu_kernel_backward"}:
+        return "prelu", "compositional", "Channel-wise slope"
     if n in REDUCE:
         if n == "nll_loss_forward" or (
             len(ins) > 1 and n not in {"mse_loss", "l1_loss", "smooth_l1_loss"}
@@ -335,10 +395,33 @@ def _rule(op: dict, ins: list, outs: list) -> tuple[str, str, str]:
         return "opaque", "partial", "Numerical result only. Backend algorithm unobserved"
     if n == "as_strided":
         return "bytes", "symbolic", "Overlapping storage references, possibly outside input view"
+    if (
+        op.get("pointwise")
+        and not op["writes"]
+        and len(outs) == 1
+        and ins
+        and ops.compute_broadcast_plan([x["shape"] for x in ins], op["inputs"], outs[0]["shape"])
+    ):
+        return (
+            "point",
+            "symbolic",
+            "Dispatcher pointwise tag. Formula represented by the operator call",
+        )
     return "opaque", "unsupported", "No scalar rule for this overload"
 
 
 STAGES = {
+    "observe": ["read", "return"],
+    "conv_vjp": ["align gradients", "multiply", "accumulate"],
+    "norm_vjp": ["saved statistics", "center gradients", "rescale"],
+    "loss": ["select", "weight", "reduce"],
+    "patch": ["window", "map", "accumulate"],
+    "grid": ["unnormalize", "boundary", "weight", "interpolate"],
+    "route": ["test", "locate", "select"],
+    "prelu": ["branch", "scale"],
+    "sparsify": ["coordinate", "store"],
+    "repeats": ["count", "prefix", "index"],
+    "decompose": ["observed factors", "reconstruct", "compare"],
     "lookup": ["dependencies", "result"],
     "backscatter": ["incoming gradient", "route", "accumulate"],
     "sparse": ["coordinates", "stored values", "accumulate"],
@@ -420,6 +503,80 @@ def build_ir(op: dict, tensors: dict) -> dict:
     if "backward" in op["op_name"] and kind == "softmax":
         ir["stages"] = ["read gradients", "reduce", "local VJP"]
     return ir
+
+
+def classify_overload(op_full: str, *, has_decomposition: bool = False) -> dict[str, str]:
+    """Static dispatcher-level semantic classification for an ATen overload."""
+    _, _, rest = op_full.partition(".")
+    op_name, _, _ = rest.partition(".")
+    if not op_full.startswith("aten."):
+        return dict(operator=op_full, op_name=op_name or op_full, kind="opaque", level="unsupported", status="unsupported")
+    if op_name in MAP or op_full in ("aten.view.dtype", "aten.view_copy.dtype"):
+        kind, level = ("bytes", "symbolic") if "dtype" in op_full else ("map", "exact")
+    elif op_name in SOURCE:
+        kind, level = "source", "exact"
+    elif op_name in POINT:
+        kind, level = "point", "exact"
+    elif op_name in LINEAR:
+        kind, level = "contract", "compositional"
+    elif op_name in REDUCE:
+        kind, level = ("scan" if "cum" in op_name else "reduce"), "symbolic"
+    elif op_name in INDEX:
+        kind, level = "index", ("symbolic" if op_name in ("index", "masked_select") else "exact")
+    elif op_name in SCATTER or op_name == "index_put":
+        kind, level = "scatter", "symbolic"
+    elif op_name in {"sort", "topk", "kthvalue"}:
+        kind, level = "order", "exact"
+    elif op_name in {"cat", "stack", "hstack", "vstack", "dstack", "column_stack", "row_stack", "split", "split_with_sizes", "chunk", "unsafe_chunk", "tensor_split", "hsplit", "vsplit", "dsplit", "unbind", "unsafe_split", "unsafe_split_with_sizes"} | PAD:
+        kind, level = "assemble", "exact"
+    elif op_name in POOL or op_name in {"convolution", "_convolution", "conv1d", "conv2d", "conv3d"}:
+        kind, level = "window", "compositional"
+    elif op_name in {"_softmax", "softmax", "_log_softmax", "log_softmax", "_safe_softmax", "_softmax_backward_data", "_log_softmax_backward_data"}:
+        kind, level = "softmax", "compositional"
+    elif op_name in {"native_layer_norm", "layer_norm", "native_group_norm", "native_batch_norm", "rms_norm", "_rms_norm", "instance_norm"}:
+        kind, level = "normalize", "compositional"
+    elif op_name in {"_scaled_dot_product_flash_attention_for_cpu", "scaled_dot_product_attention"}:
+        kind, level = "attention", "compositional"
+    elif op_name in {"_fft_c2c", "_fft_r2c", "_fft_c2r"}:
+        kind, level = "fourier", "compositional"
+    elif op_name in {"linalg_qr", "_linalg_svd", "linalg_cholesky_ex", "cholesky", "linalg_inv_ex", "linalg_inv", "linalg_solve_ex", "linalg_eigh", "linalg_eig"}:
+        kind, level = "decompose", "partial"
+    elif op_name in {"im2col", "col2im"}:
+        kind, level = "patch", "exact"
+    elif op_name in {"grid_sampler_2d", "grid_sampler_3d"}:
+        kind, level = "grid", "compositional"
+    elif op_name in {"native_dropout"}:
+        kind, level = "dropout", "compositional"
+    elif op_name in {"_sparse_coo_tensor_with_dims_and_tensors", "_sparse_csr_tensor_unsafe", "_sparse_compressed_tensor_unsafe", "to_sparse_csr", "to_sparse_csc", "_coalesce", "_to_dense", "_sparse_addmm"}:
+        kind, level = "sparse", "compositional"
+    elif op_name in {"embedding_dense_backward", "max_pool2d_with_indices_backward", "max_pool3d_with_indices_backward", "slice_backward", "select_backward"}:
+        kind, level = "backscatter", "symbolic"
+    elif op_name in {"convolution_backward", "native_layer_norm_backward", "native_batch_norm_backward", "nll_loss_forward", "nll_loss2d_forward", "nll_loss_backward", "nll_loss2d_backward", "binary_cross_entropy", "binary_cross_entropy_backward", "_prelu_kernel", "_prelu_kernel_backward"}:
+        kind, level = "specialized", "compositional"
+    elif op_name in {"upsample_nearest1d", "upsample_nearest2d", "upsample_nearest3d", "upsample_linear1d", "upsample_bilinear2d", "upsample_trilinear3d"}:
+        kind, level = "interpolate", "compositional"
+    elif op_name.startswith(("linalg_", "_linalg_")) or op_name in ops.LINALG_OPS:
+        kind, level = "opaque", "partial"
+    elif op_full in _CUSTOM:
+        kind, level = "custom", "exact"
+    else:
+        kind, level = "opaque", ("decomposed" if has_decomposition else "captured_opaque")
+
+    status_map = {
+        "exact": "scalar_exact",
+        "compositional": "decomposed_compositional",
+        "symbolic": "specialized_symbolic",
+        "partial": "partial",
+        "decomposed": "decomposed_compositional",
+        "captured_opaque": "captured_opaque",
+    }
+    return dict(
+        operator=op_full,
+        op_name=op_name,
+        kind=kind,
+        level=level,
+        status=status_map.get(level, "captured_opaque"),
+    )
 
 
 def coverage(events: list[dict], tensors: dict) -> list[dict]:

@@ -114,6 +114,7 @@
 
   function slot(t, i) {
     if (!t.sampled) return i;
+    if(!t.values.length)return -1;
     const c = coords(i, t.shape);
     if (c.some((v, d) => v % t.sample_steps[d])) return -1;
     return flat(c.map((v, d) => v / t.sample_steps[d]), t.display_shape);

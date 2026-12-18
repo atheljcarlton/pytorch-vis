@@ -42,6 +42,7 @@
         <button id="btn-fit" class="retro-btn" title="Fit Camera to Scene">FIT</button>
         <button id="btn-values" class="retro-btn active" title="Toggle Voxel Values">VALS</button>
         <button id="btn-crt" class="retro-btn active" title="Toggle CRT Scanlines">CRT</button>
+        <button id="btn-theme" class="retro-btn" title="Toggle Dark / Light Theme">DARK</button>
       </div>
 
       <div class="status-cluster">
@@ -96,6 +97,12 @@
             <option value="512">Trace 512</option><option value="16384" selected>Trace 16k</option>
             <option value="65536">Trace 64k</option>
           </select>
+          <select id="capture-mode" class="retro-select" aria-label="Capture mode" title="Trace capture verbosity">
+            <option value="full" selected>Mode: Full</option>
+            <option value="selected">Mode: Selected</option>
+            <option value="metadata">Mode: Metadata</option>
+            <option value="profile">Mode: Profile</option>
+          </select>
         </div>
         <div class="transport-bar view-bar">
           <label for="scope">Paths</label>
@@ -104,15 +111,18 @@
             <option value="group">Same last-axis row</option>
             <option value="selected">One scalar</option>
           </select>
+          <button id="btn-focus-scalar" class="retro-btn" title="Toggle single-scalar microscope focus">Focus</button>
           <button id="scalar-prev" class="retro-btn" title="Previous scalar output (,)">◀ Scalar</button>
           <button id="scalar-next" class="retro-btn" title="Next scalar output (.)">Scalar ▶</button>
           <button id="btn-clear-picks" class="retro-btn hidden" title="Clear element picks across tensors (Esc)">× Picks</button>
+          <label class="retro-toggle" title="Play through every output coordinate of this operation"><input type="checkbox" id="sweep"> Sweep</label>
+          <button class="retro-btn hidden" id="close-contraction">Back to ATen</button>
           <span id="path-note" class="notice"></span>
         </div>
         <div class="canvas-stage">
-          <div id="current-math"></div>
+          <div id="scene-key"><span>● Inputs</span><span>● Working value</span><span>● Output</span></div>
           <canvas id="gl-canvas"></canvas>
-          <canvas id="hud-canvas"></canvas>
+          <canvas id="hud-canvas" aria-label="Tensor stage. The scalar inspector provides index and keyboard selection."></canvas>
 
           <!-- Hover Voxel Floating Inspector -->
           <div id="hover-card" class="hover-card hidden">
@@ -125,6 +135,16 @@
           <div class="cam-hint">DRAG orbit · SHIFT pan · CLICK inspect · M layout · F fit</div>
         </div>
 
+        <section class="math-dock" aria-label="Scalar calculation">
+          <div class="math-header">
+            <strong id="math-output"></strong><span id="math-mode"></span>
+            <button aria-label="Previous calculation step" id="term-prev" class="retro-btn" title="Previous calculation step">‹</button>
+            <span id="math-step"></span>
+            <button aria-label="Next calculation step" id="term-next" class="retro-btn" title="Next calculation step">›</button>
+          </div>
+          <div id="current-math"></div>
+          <div id="term-rail" aria-label="Calculation steps"></div>
+        </section>
         <!-- Operation Animation Scrubber & Tape -->
         <div class="timeline-dock">
           <div class="transport-bar">
@@ -170,6 +190,7 @@
             <button class="tab-btn" data-tab="modules">MODEL</button>
             <button class="tab-btn" data-tab="graph">GRAPH</button>
             <button class="tab-btn" data-tab="coverage">OPS</button>
+            <button class="tab-btn" data-tab="hardware">HW</button>
           </div>
         </div>
 
@@ -178,6 +199,7 @@
         <div id="tab-layout" class="inspector-body hidden"></div>
         <div id="tab-graph" class="inspector-body hidden"></div>
         <div id="tab-coverage" class="inspector-body hidden"></div>
+        <div id="tab-hardware" class="inspector-body hidden"></div>
         <div id="tab-vars" class="inspector-body hidden"></div>
         <div id="tab-op" class="inspector-body hidden"></div>
         <div id="tab-modules" class="inspector-body hidden"></div>
@@ -187,6 +209,8 @@
 
   <script src="/static/factorization.js"></script>
   <script src="/static/lineage.js"></script>
+  <script src="/static/domains.js"></script>
+  <script src="/static/scalar_program.js"></script>
   <script src="/static/inspector.js"></script>
   <script src="/static/voxel_layout.js"></script>
   <script src="/static/webgl_engine.js"></script>

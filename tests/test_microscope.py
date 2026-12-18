@@ -240,8 +240,59 @@ def test_viewer_against_pytorch(tmp_path):
         torch.hstack([v, v])
         torch.vstack([v, v])
     runs["extras"] = extras.to_dict()
+    with pv.trace() as identities:
+        repeated = torch.ones(2, 9)
+        identities.watch(repeated.softmax(-1), "softmax")
+        identities.watch(repeated.log_softmax(-1), "logsoftmax")
+        identities.watch(torch.arange(1.0, 21.0).sum(), "long_sum")
+        lhs = torch.tensor([[1 + 2j, 3 - 4j]])
+        rhs = torch.tensor([[2 - 1j], [0 + 1j]])
+        identities.watch(lhs @ rhs, "complex_mm")
+        torch.einsum(repeated, [0, 1], repeated, [0, 1], [0])
+        ids = torch.tensor([1, 1, 2, 0])
+        torch.zeros(4).scatter_reduce(
+            0, ids, torch.tensor([-1.0, -3.0, 5.0, 2.0]), "amin", include_self=False
+        )
+        torch.empty(0)
+        torch.randn(2, 3).histc(bins=4)
+    assert any(call.get("plan", {}).get("products") == 9 for call in identities.calls)
+    runs["identities"] = identities.to_dict()
     medium = pv.run_live_code("x=torch.arange(100).reshape(10,10)\ny=x.t()", max_elements=10)
     runs["sample"] = medium["trace"]
     path = tmp_path / "runs.json"
     path.write_text(json.dumps(runs, allow_nan=False), encoding="utf-8")
     subprocess.run(["node", str(Path(__file__).with_name("viewer.cjs")), str(path)], check=True)
+
+
+@pytest.mark.parametrize("optimizer", ["SGD", "Adam", "AdamW", "RMSprop", "Adagrad"])
+def test_training_methods(optimizer):
+    res = pv.run_live_code(
+        f"""
+model=nn.Linear(2,1)
+opt=torch.optim.{optimizer}(model.parameters(), lr=0.03, foreach=False)
+x=torch.tensor([[2.,3.]])
+for iteration in range(2):
+    opt.zero_grad()
+    model(x).square().mean().backward()
+    opt.step()
+""",
+        capture_vjp=True,
+    )
+    assert res["ok"], res
+    tr = res["trace"]
+    steps = [call for call in tr["calls"] if call["name"] == optimizer + ".step"]
+    assert len(steps) == 2
+    for step in steps:
+        events = tr["ops"][step["start"] : step["end"]]
+        assert any(o["phase"] == "optimizer" and o["writes"] for o in events)
+    assert tr["gradients"]
+
+
+def test_export_gallery_and_escaping(tmp_path):
+    program = "x=torch.ones(1) # </script>"
+    entry = dict(id="demo", code=program, title="Demo", trace=pv.run_live_code(program)["trace"])
+    text = pv.export_gallery([entry], tmp_path / "demo.html").read_text(encoding="utf8")
+    assert r"\u003c/script>" in text
+    assert "/static/" not in text
+    with pytest.raises(ValueError):
+        pv.export_gallery([entry, entry], tmp_path / "bad.html")

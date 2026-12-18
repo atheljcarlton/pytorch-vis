@@ -1,7 +1,8 @@
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-for (const f of ["factorization", "lineage", "voxel_layout"]) require("../src/pytorch_vis/web/" + f + ".js");
+for (const f of ["factorization", "lineage", "domains", "scalar_program", "voxel_layout"]) require(
+  "../src/pytorch_vis/web/" + f + ".js");
 const G = Geometry,
   L = Lineage;
 const runs = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
@@ -128,22 +129,30 @@ assert.equal(G.value(tiled, 1), null);
 
 // Verify semantic stage animations across intermediate times t < 1
 const addOp = br.ops.find(o => o.op_name === "add");
-const bcastMid = PTVisLayout.buildOpScene(br, addOp.id, 0.25, { scope: "all" });
+const bcastMid = PTVisLayout.buildOpScene(br, addOp.id, 0.25, {
+  scope: "all"
+});
 assert(bcastMid.instances.some(v => v.ghost), "Expected broadcast ghost expansion at t=0.25");
 
 const attn = runs.attention;
 const smOp = attn.ops.find(o => o.op_name === "_softmax");
-const smMid = PTVisLayout.buildOpScene(attn, smOp.id, 0.5, { scope: "selected" });
+const smMid = PTVisLayout.buildOpScene(attn, smOp.id, 0.5, {
+  scope: "selected"
+});
 assert(smMid.instances.some(v => v.ghost), "Expected softmax stage aggregator at t=0.5");
 
 const conv = runs.conv2d;
 const cvOp = conv.ops.find(o => o.op_name === "convolution");
-const cvMid = PTVisLayout.buildOpScene(conv, cvOp.id, 0.2, { scope: "selected" });
+const cvMid = PTVisLayout.buildOpScene(conv, cvOp.id, 0.2, {
+  scope: "selected"
+});
 assert(cvMid.boxes.some(b => b.minor), "Expected receptive field window highlight box");
 
 const col = runs.collisions;
 const scOp = col.ops.find(o => o.op_name === "scatter_add");
-const scMid = PTVisLayout.buildOpScene(col, scOp.id, 0.5, { scope: "all" });
+const scMid = PTVisLayout.buildOpScene(col, scOp.id, 0.5, {
+  scope: "all"
+});
 assert(scMid.statusNote.includes("write collision"), "Expected write collision note");
 assert(scMid.instances.some(v => v.ghost && v.text === "Σ!"), "Expected collision marker");
 
@@ -152,7 +161,8 @@ const qcsr = runs.quant_sparse_csr;
 const csrSnap = qcsr.tensors[qcsr.named_tensors.csr];
 assert.equal(csrSnap.compressed.format, "sparse_csr");
 const repOp = qcsr.ops.find(
-  o => o.op_name === "index_select" || o.op_full === "aten.repeat_interleave.self_Tensor" || o.op_full === "aten.repeat_interleave.self_int"
+  o => o.op_name === "index_select" || o.op_full === "aten.repeat_interleave.self_Tensor" || o.op_full ===
+  "aten.repeat_interleave.self_int"
 );
 assert(repOp && ["map", "index"].includes(repOp.ir.kind));
 
@@ -171,25 +181,177 @@ for (const name of ["glu", "erf", "logsumexp", "atan2", "clamp", "var", "std", "
 // Verify seamless scalar-level product & sum choreography on matmul/point
 const mmRun = runs.matmul;
 const mmOp = mmRun.ops.find(o => o.ir?.kind === "contract");
-const mmMid = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.5, { scope: "selected" });
+const mmMid = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.5, {
+  scope: "selected"
+});
 assert(mmMid.instances.some(v => v.ghost && v.badge?.includes("×")), "Expected scalar product node at t=0.5");
 assert(mmMid.activeStep.includes("×"), "Expected live product equation in activeStep");
-const mmSum = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.88, { scope: "selected" });
+const mmSum = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.88, {
+  scope: "selected"
+});
 assert(mmSum.instances.some(v => v.ghost && v.badge?.startsWith("Σ ")), "Expected running sum node at t=0.88");
 assert(mmSum.beams.some(b => b.arrow), "Expected directional arrow into destination");
 
-const addPt = PTVisLayout.buildOpScene(br, addOp.id, 0.5, { scope: "selected" });
+const addPt = PTVisLayout.buildOpScene(br, addOp.id, 0.5, {
+  scope: "selected"
+});
 assert(addPt.instances.some(v => v.ghost && v.badge?.startsWith("+ = ")), "Expected scalar operator node on add");
 
 // Verify parallel whole-tensor execution & multi-tensor element picking spotlight
-const mmPar = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.55, { scope: "all" });
+const mmPar = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.55, {
+  scope: "all"
+});
 assert(mmPar.activeStep.includes("Parallel outer-product"), "Expected parallel outer-product description");
-const aId = mmOp.inputs[0], bId = mmOp.inputs[1], cId = mmOp.outputs[0];
-const mmPick = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.55, { scope: "all", selections: { [aId]: 1, [bId]: 8 } });
+const aId = mmOp.inputs[0],
+  bId = mmOp.inputs[1],
+  cId = mmOp.outputs[0];
+const mmPick = PTVisLayout.buildOpScene(mmRun, mmOp.id, 0.55, {
+  scope: "all",
+  selections: {
+    [aId]: 1,
+    [bId]: 8
+  }
+});
 assert.equal(mmPick.instances.find(v => v.tensorId === aId && v.flatIdx === 1).highlight, 1);
 assert.equal(mmPick.instances.find(v => v.tensorId === bId && v.flatIdx === 8).highlight, 1);
 assert.equal(mmPick.instances.find(v => v.tensorId === cId && v.flatIdx === 3).highlight, 1);
-assert(mmPick.instances.some(v => v.ghost && v.badge?.includes("×")), "Expected highlighted product badge for multi-tensor pick");
+assert(mmPick.instances.some(v => v.ghost && v.badge?.includes("×")),
+  "Expected highlighted product badge for multi-tensor pick");
 
 assert(compared > 1200);
 console.log("Checked", compared, "numerical results and", seen.size, "overload endpoints across six layouts");
+// Validate transient arithmetic as well as endpoints. Each occurrence refers to an
+// actual captured coordinate, including repeated inputs and equal-valued operands.
+const near = (x, y) => Math.abs(x - y) < .0002 * Math.max(1, Math.abs(y));
+let programs = 0,
+  intermediates = 0;
+const families = new Set();
+for (const [name, tr] of Object.entries(runs))
+  for (const op of tr.ops) {
+    for (const id of op.outputs) {
+      const y = tr.tensors[id];
+      if (!y.numel) continue;
+      for (const i of new Set([0, Math.floor(y.numel / 2), y.numel - 1])) {
+        const detail = [name, op.op_full, id, i].join(" ");
+        const dep = L.inspect(tr, id, i);
+        const plan = ScalarProgram.compile(op, dep);
+        programs++;
+        if (!plan.partial) assert(plan.steps.length, detail + " empty animation");
+        for (const [index, step] of plan.steps.entries()) {
+          const time = .06 + .72 * (index + .5) / plan.steps.length;
+          assert.equal(ScalarProgram.sample(plan, time).step, step, detail);
+          for (const ref of step.refs) {
+            const t = tr.tensors[ref.id];
+            assert.equal(G.flat(ref.c, t.shape), ref.i, detail);
+            assert.deepEqual(ref.value, G.value(t, ref.i), detail);
+          }
+          if (typeof step.term === "number" && Number.isFinite(step.term)) {
+            assert(near(step.prev + step.term, step.acc), detail);
+            intermediates++;
+          }
+        }
+        if (Number.isFinite(plan.total) && Number.isFinite(plan.observed)) assert(near(plan.total, plan.observed),
+          detail);
+        if (!plan.partial && ["reduce", "scan", "window", "scatter", "backscatter", "interpolate"].includes(plan
+          .kind)) {
+          const last = plan.steps.at(-1);
+          const lastValue = last.observed ? last.value : (last.acc ?? last.value);
+          if (Number.isFinite(lastValue) && Number.isFinite(plan.observed)) assert(near(lastValue, plan.observed),
+            detail + " " + lastValue + " vs " + plan.observed);
+        }
+        if (families.has(op.op_full)) continue;
+        families.add(op.op_full);
+        for (const scope of ["selected", "all", "group"]) {
+          const opts = {
+            scope,
+            selection: {
+              id,
+              i
+            },
+            factorMode: "rotate_axes"
+          };
+          const frames = [0, .08, .29, .50, .76, .88, 1].map(time => PTVisLayout.buildOpScene(tr, op.id, time, opts));
+          for (const scene of frames) {
+            for (const v of scene.instances) {
+              assert(v.pos.every(Number.isFinite) && v.scale.every(Number.isFinite), detail);
+              assert(Number.isFinite(v.alpha) && v.alpha >= 0 && v.alpha <= 1, detail);
+              if (v.origin) assert.deepEqual(v.value, G.value(tr.tensors[v.origin.id], v.origin.i), detail);
+            }
+            if (op.ir.kind === "opaque") assert(!scene.instances.some(v => v.ghost), detail);
+          }
+          assert.deepEqual(PTVisLayout.buildOpScene(tr, op.id, .29, opts).instances, frames[2].instances, detail +
+            " nondeterministic scrub");
+          assert(!frames.at(-1).instances.some(v => v.ghost), detail);
+        }
+      }
+    }
+  }
+console.log("Verified", programs, "scalar programs,", intermediates, "product terms and", families.size,
+  "animated overloads");
+
+
+
+// Equal probabilities must never determine which numerator flies to the output.
+const special = runs.identities,
+  ids = special.named_tensors;
+for (const name of ["softmax", "logsoftmax"]) {
+  const id = ids[name];
+  for (const i of [0, 5, 17]) {
+    const op = special.ops[special.tensors[id].producer];
+    const scene = PTVisLayout.buildOpScene(special, op.id, .70, {
+      scope: "selected",
+      selection: {
+        id,
+        i
+      }
+    });
+    assert.equal(scene.program.steps.at(-1).refs.length, 1);
+    assert.equal(scene.program.steps.at(-1).refs[0].i, i);
+    assert.equal(scene.program.steps.at(-1).refs[0].id, op.inputs[0]);
+    assert.equal(scene.program.steps.at(-1).value, special.tensors[id].values[i]);
+  }
+}
+const programFor = id => ScalarProgram.compile(special.ops[special.tensors[id].producer], L.inspect(special, id, 0));
+assert.equal(programFor(ids.long_sum).steps.length, 20);
+assert.equal(programFor(ids.long_sum).steps.at(-1).acc, 210);
+assert.deepEqual(programFor(ids.complex_mm).total, special.tensors[ids.complex_mm].values[0]);
+
+for (const call of runs.einsum.calls.filter(c => c.plan)) {
+  const plan = call.plan,
+    id = call.output,
+    y = runs.einsum.tensors[id];
+  const contraction = {
+    op_name: "einsum",
+    inputs: plan.inputs,
+    outputs: [id],
+    ir: {
+      kind: "contract",
+      level: "compositional",
+      plan,
+      aliases: [],
+      stages: ["multiply", "sum"]
+    }
+  };
+  for (let i = 0; i < y.numel; i++) {
+    const opts = {
+      contraction,
+      scope: "selected",
+      selection: {
+        id,
+        i
+      }
+    };
+    const scene = PTVisLayout.buildOpScene(runs.einsum, call.end - 1, .6, opts);
+    assert.equal(scene.program.steps.length, plan.products);
+    assert(near(scene.program.total, G.value(y, i)));
+  }
+}
+const unknown = PTVisLayout.buildOpScene(sample, tiled.producer, .5, {
+  scope: "selected",
+  selection: {
+    id: tiled.id,
+    i: 1
+  }
+});
+assert(unknown.program.partial);
+assert.equal(unknown.program.observed, null);

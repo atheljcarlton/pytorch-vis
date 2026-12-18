@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import string
 import sys
 import time
 import weakref
@@ -17,7 +18,7 @@ from .contractions import einsum_plan
 from .ops import classify_and_analyze_op, parse_op_name
 
 
-from .storage import MAX_RENDER_ELEMENTS, StorageTracker, snapshot_tensor, version
+from .storage import encode, MAX_RENDER_ELEMENTS, StorageTracker, snapshot_tensor, version
 
 
 def _collect_tensors(obj: Any, out: list[torch.Tensor]) -> None:
@@ -43,9 +44,12 @@ class TraceSession:
     include_ops: set[str] | None = None
     include_modules: tuple[str, ...] = ()
     capture_vjp: bool = False
+    capture_mode: str = "full"
+    record_profiler: bool = False
     storage: StorageTracker = field(default_factory=StorageTracker)
     calls: list[dict[str, Any]] = field(default_factory=list)
     vjps: list[dict[str, Any]] = field(default_factory=list)
+    profiler_events: list[dict[str, Any]] = field(default_factory=list)
     skipped: int = 0
     _latest: dict = field(default_factory=dict, repr=False)
     _last_write: dict = field(default_factory=dict, repr=False)
@@ -70,6 +74,7 @@ class TraceSession:
     _tensor_seq: int = 0
     _op_seq: int = 0
     _dispatch_mode: _VisDispatchMode | None = field(default=None, repr=False)
+    _profiler: Any = field(default=None, repr=False)
     _hook_handles: list[Any] = field(default_factory=list, repr=False)
     _source_lines: list[str] = field(default_factory=list, repr=False)
     _paused: bool = False
@@ -77,6 +82,13 @@ class TraceSession:
     def __post_init__(self) -> None:
         if min(self.max_elements, self.max_ops, self.max_total_elements) < 0:
             raise ValueError("Trace budgets must be nonnegative")
+        if self.capture_mode == "metadata":
+            self.max_elements = 0
+        elif self.capture_mode == "selected":
+            self.max_elements = min(self.max_elements, 256)
+        elif self.capture_mode == "profile":
+            self.max_elements = min(self.max_elements, 64)
+            self.record_profiler = True
         if self.source_code:
             self._source_lines = self.source_code.splitlines()
 
@@ -361,6 +373,17 @@ class TraceSession:
         return None, None
 
     def __enter__(self) -> TraceSession:
+        if self.record_profiler:
+            try:
+                acts = [torch.profiler.ProfilerActivity.CPU]
+                if torch.cuda.is_available():
+                    acts.append(torch.profiler.ProfilerActivity.CUDA)
+                self._profiler = torch.profiler.profile(
+                    activities=acts, record_shapes=True, profile_memory=True
+                )
+                self._profiler.__enter__()
+            except Exception:
+                self._profiler = None
         self._dispatch_mode = _VisDispatchMode(self)
         self._dispatch_mode.__enter__()
         self._function_mode = _FunctionMode(self)
@@ -376,6 +399,28 @@ class TraceSession:
             self._function_mode.__exit__(exc_type, exc_val, exc_tb)
             self._dispatch_mode.__exit__(exc_type, exc_val, exc_tb)
             self._dispatch_mode = None
+        if self._profiler is not None:
+            try:
+                self._profiler.__exit__(exc_type, exc_val, exc_tb)
+                avgs = self._profiler.key_averages()
+                rows = []
+                for ev in sorted(avgs, key=lambda r: getattr(r, "cpu_time_total", 0), reverse=True)[:48]:
+                    rows.append(
+                        {
+                            "name": ev.key,
+                            "count": int(getattr(ev, "count", 0)),
+                            "cpu_time_total_us": round(float(getattr(ev, "cpu_time_total", 0.0)), 2),
+                            "self_cpu_time_total_us": round(float(getattr(ev, "self_cpu_time_total", 0.0)), 2),
+                            "cuda_time_total_us": round(float(getattr(ev, "device_time_total", getattr(ev, "cuda_time_total", 0.0))), 2),
+                            "self_cpu_memory_bytes": int(getattr(ev, "self_cpu_memory_usage", 0)),
+                            "cpu_memory_bytes": int(getattr(ev, "cpu_memory_usage", 0)),
+                        }
+                    )
+                self.profiler_events = rows
+            except Exception:
+                self.profiler_events = []
+            finally:
+                self._profiler = None
         for h in self._hook_handles:
             try:
                 h.remove()
@@ -394,6 +439,14 @@ class TraceSession:
             "calls": self.calls,
             "storages": self.storage.records,
             "coverage": coverage(self.ops, self.tensors),
+            "capture_mode": self.capture_mode,
+            "environment": {
+                "pytorch_version": torch.__version__,
+                "cuda_available": torch.cuda.is_available(),
+                "cpu_threads": torch.get_num_threads(),
+                "device_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU",
+            },
+            "profiler": self.profiler_events,
             "format": 2,
             "stats": {
                 "retained_elements": self._detail_used,
@@ -487,12 +540,22 @@ class _FunctionMode(torch.overrides.TorchFunctionMode):
                 "softmax",
             ):
                 call = dict(name=name, start=before, end=len(s.ops))
-                if name == "einsum" and isinstance(out, torch.Tensor) and isinstance(args[0], str):
+                if name == "einsum" and isinstance(out, torch.Tensor):
                     try:
-                        plan = einsum_plan(args[0], [list(t.shape) for t in operands])
+                        equation = args[0]
+                        if not isinstance(equation, str):
+                            labels = string.ascii_uppercase + string.ascii_lowercase
+
+                            def term(items):
+                                return "".join("..." if x is Ellipsis else labels[x] for x in items)
+
+                            equation = ",".join(term(a) for a in args[1::2])
+                            if len(args) % 2:
+                                equation += "->" + term(args[-1])
+                        plan = einsum_plan(equation, [list(t.shape) for t in operands])
                         plan["inputs"] = tids
                         call.update(plan=plan, output=s.register_tensor(out))
-                    except ValueError:
+                    except (ValueError, TypeError, IndexError):
                         pass
                 s.calls.append(call)
                 for event in s.ops[before:]:
@@ -693,6 +756,10 @@ class _VisDispatchMode(TorchDispatchMode):
                 "duration_us": round(dt_us, 2),
                 "attrs": attrs,
             }
+            if isinstance(result, (bool, int, float, complex)):
+                event["scalar"] = None if unknown else encode(result)
+            if torch.Tag.pointwise in getattr(func, "tags", ()):
+                event["pointwise"] = True
             session.append_op(event)
         finally:
             self.session._paused = False

@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .serialization import TraceCache, json_chunks
+from .coverage import discover_aten_surface
 from .presets import PRESETS
 from .runner import run_live_code
 from .tracer import TraceSession
@@ -53,6 +54,7 @@ class RunRequest(BaseModel):
     max_ops: int = Field(default=1200, ge=0)
     max_total_elements: int = Field(default=1_000_000, ge=0)
     capture_vjp: bool = True
+    capture_mode: str = "full"
 
 
 class AppState:
@@ -87,6 +89,10 @@ def create_app(
     @app.get("/api/presets")
     async def get_presets() -> dict[str, Any]:
         return {"presets": PRESETS}
+
+    @app.get("/api/coverage")
+    async def get_coverage() -> Response:
+        return Response(content=_safe_json_dumps(discover_aten_surface()), media_type="application/json")
 
     @app.get("/api/bootstrap")
     async def bootstrap() -> Response:

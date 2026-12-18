@@ -444,3 +444,82 @@ csr = dense.to_sparse_csr()
 repeated = x.repeat_interleave(torch.tensor([2, 1]), dim=0)
 """,
 )
+
+_example(
+    "cross_entropy",
+    "CLASS LOSS",
+    """
+logits = torch.randn(3, 4, requires_grad=True)
+labels = torch.tensor([2, 0, 2])
+weights = torch.tensor([1., 2., 3., 1.])
+loss = F.cross_entropy(logits, labels, weight=weights)
+loss.backward()
+""",
+)
+_example(
+    "spatial_grad",
+    "CNN BACKWARD",
+    """
+img = torch.randn(1, 4, 4, 4, requires_grad=True)
+net = nn.Sequential(
+    nn.Conv2d(4, 4, 2, groups=2, stride=2),
+    nn.BatchNorm2d(4),
+    nn.PReLU(4),
+    nn.LayerNorm((4,2,2))
+)
+out = net(img)
+seed = torch.randn_like(out)
+out.backward(seed)
+""",
+)
+_example(
+    "grid",
+    "GRID & FOLD",
+    """
+img = torch.arange(9.).reshape(1, 1, 3, 3)
+patches = F.unfold(img, 2)
+summed = F.fold(patches, (3, 3), 2)
+grid = torch.tensor([[[[-0.6, 0.1], [0.4, -0.4]], [[1., 0.], [-1.5, 1.3]]]])
+samples = F.grid_sample(img, grid, padding_mode="reflection", align_corners=False)
+""",
+)
+_example(
+    "binary",
+    "SEARCH & MASK",
+    """
+p = torch.tensor([0.15, 0.80, 0.30, 0.62],requires_grad=True)
+target = torch.tensor([0.,1.,0.,1.])
+boundaries = torch.tensor([0.2, 0.5, 0.7])
+buckets = torch.bucketize(p, boundaries)
+ranks = torch.searchsorted(boundaries, p, right=True)
+masked = p.masked_scatter(p > 0.5, torch.tensor([0.5, 0.25]))
+loss = F.binary_cross_entropy(p,target)
+loss.backward()
+""",
+)
+_example(
+    "transformer_train",
+    "TRANSFORMER TRAIN",
+    """
+# End-to-end Transformer step: einsum attention -> CE loss -> backward -> AdamW
+torch.manual_seed(7)
+B, T, C, V = 1, 3, 4, 6
+tok = nn.Embedding(V, C)
+wq, wk, wv, wo = [nn.Linear(C, C, bias=False) for _ in range(4)]
+head = nn.Linear(C, V)
+opt = torch.optim.AdamW([*tok.parameters(), *wq.parameters(), *wk.parameters(), *wv.parameters(), *wo.parameters(), *head.parameters()], lr=0.05, foreach=False)
+ids = torch.tensor([[1, 2, 4]])
+tgt = torch.tensor([[2, 4, 0]])
+x = tok(ids)
+q, k, v = wq(x), wk(x), wv(x)
+scores = torch.einsum("bid,bjd->bij", q, k) / (C ** 0.5)
+mask = torch.ones(T, T, dtype=torch.bool).tril()
+attn = scores.masked_fill(~mask, -torch.inf).softmax(-1)
+h = x + wo(torch.einsum("bij,bjd->bid", attn, v))
+logits = head(F.layer_norm(h, (C,)))
+loss = F.cross_entropy(logits.view(-1, V), tgt.view(-1))
+opt.zero_grad(set_to_none=True)
+loss.backward()
+opt.step()
+""",
+)

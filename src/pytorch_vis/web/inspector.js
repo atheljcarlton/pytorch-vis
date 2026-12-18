@@ -49,17 +49,104 @@
     return sel;
   }
 
+  function tagBadge(r, text, kind = "reconstructed") {
+    return node(r, "span", text, "hw-tag hw-" + kind);
+  }
+
+  function decodeIEEE(hex, dtype) {
+    if (!hex) return null;
+    const bytes = hex.match(/../g);
+    if (!bytes) return null;
+    // Host byte order is little-endian on x86/ARM64 Windows/Linux; reverse to MSB-first bit string.
+    const bits = bytes.slice().reverse().map(h => parseInt(h, 16).toString(2).padStart(8, "0")).join("");
+    const spec = dtype.includes("float64") ? { exp: 11, frac: 52, bias: 1023 }
+      : dtype.includes("bfloat16") ? { exp: 8, frac: 7, bias: 127 }
+      : dtype.includes("float16") ? { exp: 5, frac: 10, bias: 15 }
+      : dtype.includes("float32") ? { exp: 8, frac: 23, bias: 127 }
+      : null;
+    if (!spec || bits.length !== 1 + spec.exp + spec.frac) return { bits };
+    const sign = bits[0], expBits = bits.slice(1, 1 + spec.exp), fracBits = bits.slice(1 + spec.exp);
+    const expVal = parseInt(expBits, 2), maxExp = (1 << spec.exp) - 1;
+    const fracNonZero = fracBits.includes("1");
+    let cls = "Normal", effExp = expVal - spec.bias;
+    if (expVal === maxExp) cls = fracNonZero ? "NaN" : (sign === "1" ? "-Inf" : "+Inf");
+    else if (expVal === 0) { cls = fracNonZero ? "Subnormal" : (sign === "1" ? "-0" : "+0"); effExp = 1 - spec.bias; }
+    return { bits, sign, expBits, fracBits, expVal, effExp, cls, signLabel: sign === "1" ? "- (1)" : "+ (0)" };
+  }
+
+  function tensorNetworkSVG(plan, fallbackInputs = [], fallbackOut = "Y") {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "tn-svg");
+    const axesList = plan.operands ?? plan.input_axes ?? [];
+    const inputs = (plan.inputs && plan.inputs.length ? plan.inputs : null) ??
+      (fallbackInputs.length ? fallbackInputs : axesList.map((_, idx) => "T" + idx));
+    const outAxes = plan.free ?? plan.output_axes ?? [];
+    const nIn = Math.max(1, inputs.length);
+    const W = 320, H = Math.max(96, 36 * Math.max(nIn, 2));
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const mk = (t, attrs) => {
+      const el = document.createElementNS(ns, t);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      return el;
+    };
+    const outX = 246, outY = H / 2;
+    const contracted = new Set(plan.contracted ?? []);
+    const nodePos = inputs.map((id, idx) => ({ id, x: 56, y: (idx + 1) * (H / (nIn + 1)) }));
+    // Draw shared contracted index hyperedges between participating inputs.
+    for (const label of contracted) {
+      const owners = nodePos.filter((_, idx) => (axesList[idx] ?? []).includes(label));
+      for (let a = 0; a < owners.length; a++) {
+        for (let b = a + 1; b < owners.length; b++) {
+          const mx = (owners[a].x + owners[b].x) / 2 + 44;
+          const my = (owners[a].y + owners[b].y) / 2;
+          svg.append(mk("path", {
+            d: `M ${owners[a].x} ${owners[a].y} Q ${mx} ${my} ${owners[b].x} ${owners[b].y}`,
+            fill: "none", stroke: "#ffbc3f", "stroke-width": 1.6, "stroke-dasharray": "3 2"
+          }));
+          const lbl = mk("text", { x: mx - 6, y: my + 3, fill: "#ffca58", "font-size": 10 });
+          lbl.textContent = label;
+          svg.append(lbl);
+        }
+      }
+    }
+    // Draw free/batch legs to Output node.
+    nodePos.forEach((p, idx) => {
+      const sharedOut = (axesList[idx] ?? []).filter(ax => outAxes.includes(ax));
+      if (sharedOut.length || !contracted.size) {
+        svg.append(mk("line", { x1: p.x, y1: p.y, x2: outX, y2: outY, stroke: "#69e8ff", "stroke-width": 1.4 }));
+        const mx = (p.x + outX) / 2, my = (p.y + outY) / 2 - 4;
+        const lbl = mk("text", { x: mx, y: my, fill: "#69e8ff", "font-size": 9 });
+        lbl.textContent = sharedOut.join(",");
+        svg.append(lbl);
+      }
+      svg.append(mk("rect", { x: p.x - 24, y: p.y - 11, width: 48, height: 22, rx: 3, fill: "#132238", stroke: "#69e8ff" }));
+      const txt = mk("text", { x: p.x, y: p.y + 4, "text-anchor": "middle", fill: "#d9ecff", "font-size": 10 });
+      txt.textContent = p.id;
+      svg.append(txt);
+    });
+    svg.append(mk("rect", { x: outX - 28, y: outY - 12, width: 56, height: 24, rx: 3, fill: "#162a20", stroke: "#86f7c8" }));
+    const outTxt = mk("text", { x: outX, y: outY + 4, "text-anchor": "middle", fill: "#86f7c8", "font-size": 10 });
+    outTxt.textContent = plan.output || fallbackOut || "Y";
+    svg.append(outTxt);
+    return svg;
+  }
+
   function attach(s, {
     select,
     jump,
     morph,
-    fit
+    explainCall,
+    fit,
+    termSeek = () => {}
   }) {
     let maxRank = 6,
       ones = true,
       prefix = "",
       rank = "",
-      precision = 6;
+      precision = 6,
+      coverageSource = "trace",
+      atenCatalog = null;
 
     function tensorButton(root, id, i = 0, label = null) {
       if (!s.trace.tensors[id]) return;
@@ -158,8 +245,7 @@
       const slice = field(settings, "Slice · * keeps axis ", (cfg.slice ?? t.shape.map(() => null)).map(v => v ??
         "*").join(","), "slice", "text", 11);
       btn(settings, "Update axes & slice", protect(() => {
-        const cut = slice.value ? slice.value.split(",").map(v => v.trim() === "*" ? null : Number(v)) :
-      [];
+        const cut = slice.value ? slice.value.split(",").map(v => v.trim() === "*" ? null : Number(v)) : [];
         if (cut.length !== t.shape.length || cut.some((v, i) => v !== null && (!Number.isInteger(v) || v <
             0 || v >= t.shape[i]))) throw Error("Use one valid index or * per logical dimension");
         const gaps = inputs.map(v => Number(v.gap.value));
@@ -229,18 +315,19 @@
         T = s.trace.tensors,
         op = s.trace.ops[t.producer];
       const info = card(root, (t.name || t.id) + "  " + dims(t.shape) + "  ·  " + t.dtype + " / " + t.device);
-      line(info, "Rank " + t.shape.length + "   ·   " + t.numel + " elements   ·   " + (t.layout ?? ""));
+      line(info, "Order (ndim) " + t.shape.length + (t.shape.length === 2 ? " (matrix)" : "") + "   ·   " + t.numel + " elements   ·   " + (t.layout ?? ""));
       if (t.sampled) line(info, "SAMPLED · " + t.values.length + " captured · steps " + dims(t.sample_steps),
         "warning");
       if (t.unknown) line(info, t.unknown, "warning");
       if (t.sparse) line(info, "Implicit zeros · stored COO " + JSON.stringify(t.sparse).slice(0, 1200));
-      if (t.compressed) line(info, t.compressed.format + " major " + JSON.stringify(t.compressed.major) + " minor " + JSON.stringify(t.compressed.minor));
+      if (t.compressed) line(info, t.compressed.format + " major " + JSON.stringify(t.compressed.major) +
+        " minor " + JSON.stringify(t.compressed.minor));
       if (!t.numel) {
         s.explanation = null;
         line(info, "No logical elements");
         return;
       }
-      const dep = Lineage.inspect(s.trace, t.id, i);
+      const dep = Lineage.inspect(s.trace, t.id, i, s.depth ?? 1024);
       s.explanation = dep;
       const format = v => typeof v === "number" ? String(+v.toPrecision(precision)) : fmt(v);
       const controls = row(info);
@@ -290,9 +377,14 @@
       const bits = t.bytes_hex?.[slot];
       if (bits) {
         const details = node(info, "details");
-        node(details, "summary", "Precision · " + t.element_size * 8 + " bits");
+        node(details, "summary", "Precision · " + t.element_size * 8 + " bits (" + t.dtype + ")");
         line(details, JSON.stringify(dep.value) + " · bytes " + bits.match(/../g).join(" "));
-        line(details, bits.match(/../g).map(h => parseInt(h, 16).toString(2).padStart(8, "0")).join(" "));
+        const ieee = decodeIEEE(bits, t.dtype || "");
+        if (ieee?.expBits) {
+          line(details, `IEEE-754: ${ieee.cls} · Sign ${ieee.signLabel} · Exp ${ieee.expBits} (2^${ieee.effExp}) · Sig ${ieee.fracBits}`);
+        } else {
+          line(details, bits.match(/../g).map(h => parseInt(h, 16).toString(2).padStart(8, "0")).join(" "));
+        }
       }
       if (t.quantization) line(info, JSON.stringify(t.quantization) + " · code " + t.integer_codes?.[slot]);
       const links = row(info);
@@ -305,20 +397,111 @@
       const formula = card(root, (op?.op_full ?? "Origin") + " · " + dep.level);
       line(formula, dep.formula, "formula");
       if (dep.note) line(formula, dep.note, "notice");
-      if (Number.isFinite(dep.calculated) || typeof dep.calculated === "boolean") line(formula, "Conceptual result ≈ " + format(dep.calculated));
+      if (dep.truncated && dep.note === "Dependency preview capped" && (s.depth ?? 1024) < 8192) {
+        btn(formula, "Expand dependency limit", () => {
+          s.depth = Math.min(8192, 2 * (s.depth ?? 1024));
+          refresh();
+          fit();
+        });
+      }
+      if (Number.isFinite(dep.calculated) || typeof dep.calculated === "boolean") line(formula,
+        "Conceptual result ≈ " + format(dep.calculated));
       if (dep.steps.length) {
         const block = line(formula, null, "steps");
-        dep.steps.forEach((v, k) => line(block, (k + 1) + "  " + v));
+        let offset = 0;
+
+        function page() {
+          block.replaceChildren();
+          if (offset) btn(block, "Earlier", () => {
+            offset -= 64;
+            page();
+          });
+          dep.steps.slice(offset, offset + 64).forEach((v, k) => line(block, (offset + k + 1) + "  " + v));
+          if (offset + 64 < dep.steps.length) btn(block, "Later", () => {
+            offset += 64;
+            page();
+          });
+        }
+        page();
+      }
+      const activeOp = s.trace.ops[s.opIndex];
+      const spDep = activeOp && (activeOp.outputs.includes(t.id) ? dep : activeOp.outputs[0] ? Lineage.inspect(s.trace, activeOp.outputs[0], 0, s.depth ?? 1024, activeOp) : null);
+      const sp = globalThis.ScalarProgram && activeOp && spDep ? globalThis.ScalarProgram.compile(activeOp, spDep) : null;
+      if (sp) {
+        const spCard = card(root, "SCALAR ARITHMETIC & EXECUTION MODEL");
+        const badgeRow = row(spCard);
+        const modelLabels = {
+          math: ["MATHEMATICAL RECONSTRUCTION", "reconstructed"],
+          sequential: ["REFERENCE ALGORITHM", "reconstructed"],
+          tiled: ["EDUCATIONAL SIMULATION", "simulated"],
+          recorded: ["ACTUALLY RECORDED", "recorded"]
+        };
+        const curModel = s.execModel || "math";
+        const [bText, bKind] = modelLabels[curModel] ?? modelLabels.math;
+        tagBadge(badgeRow, bText, bKind);
+        const mSel = choose(badgeRow, "Model ", ["math", "sequential", "tiled", "recorded"], curModel, "exec-model");
+        mSel.onchange = () => { s.execModel = mSel.value; renderScalar(t); };
+        if (curModel === "tiled") {
+          line(spCard, "Simulated 2×2 tile accumulators · PyTorch CPU/CUDA kernels use vector/shared-memory tiles (shown conceptually)", "notice");
+        } else if (curModel === "recorded") {
+          const evCount = Array.isArray(s.trace.profiler) ? s.trace.profiler.length : (s.trace.profiler?.events?.length ?? 0);
+          line(spCard, evCount ? `Recorded trace + ${evCount} torch.profiler events (see HW tab)` : "Trace recorded actual inputs/outputs; switch Capture Mode to Profile for ATen timings", "notice");
+        } else if (curModel === "sequential") {
+          line(spCard, "Sequential loop ordering (reference evaluator; real hardware runs parallel tiled reductions)", "notice");
+        }
+        line(spCard, `${spDep.id}[${spDep.c.join(",")}] = ${format(sp.observed)}  (${sp.steps.length} steps)`, "formula");
+        const stepList = line(spCard, null, "steps");
+        const limit = Math.min(sp.steps.length, 32);
+        for (let k = 0; k < limit; k++) {
+          const st = sp.steps[k];
+          const sr = line(stepList, null, "step-row" + (s.breakpoints?.has(k) ? " bp-active" : ""));
+          const stepTxt = `${k + 1}. ${st.label}: ${st.equation}${st.prev != null ? `  [acc ${fmt(st.prev)} → ${fmt(st.acc)}]` : ""}`;
+          btn(sr, stepTxt, () => termSeek(k));
+          btn(sr, s.breakpoints?.has(k) ? "● BP" : "○ BP", () => {
+            if (!s.breakpoints) return;
+            if (s.breakpoints.has(k)) s.breakpoints.delete(k); else s.breakpoints.add(k);
+            renderScalar(t);
+          });
+        }
+        if (sp.steps.length > limit) line(spCard, `Showing first ${limit} of ${sp.steps.length} scalar steps`, "notice");
       }
       const call = s.trace.calls?.find(z => z.output === t.id && z.plan),
         p = call?.plan ?? op?.ir?.plan;
       if (p) {
         const box = card(root, "CONTRACTION · " + p.equation);
+        if (p.math_equation) line(box, p.math_equation, "formula");
         line(box, "Free [" + p.free + "]  Σ [" + p.contracted + "]  batch [" + p.batch + "]");
         line(box, "Repeated [" + p.repeated + "] · broadcast " + JSON.stringify(p.broadcast));
         line(box, "Direct order · " + p.products + " terms per output · " + p.multiplications +
           " multiplies + " + p.additions + " adds total");
+        const allAxes = [...new Set([...(p.free ?? []), ...(p.contracted ?? []), ...(p.batch ?? []), ...(p.repeated ?? [])])];
+        if (allAxes.length) {
+          const idxBar = row(box);
+          line(idxBar, "Index axis:");
+          for (const ax of allAxes) {
+            const b = btn(idxBar, (s.highlightIndex === ax ? "★ " : "") + ax + ":" + (p.sizes?.[ax] ?? "?"), () => {
+              s.highlightIndex = s.highlightIndex === ax ? null : ax;
+              refresh();
+              fit();
+            });
+            if (s.highlightIndex === ax) b.classList.add("active");
+          }
+        }
+        box.append(tensorNetworkSVG(p, op?.inputs ?? [], t.id));
+        if (Array.isArray(p.paths) && p.paths.length) {
+          const pDet = node(box, "details");
+          pDet.open = p.paths.length > 1;
+          node(pDet, "summary", `Contraction paths (${p.paths.length}) · associativity & FLOPs`);
+          for (const cp of p.paths) {
+            const shapes = (cp.steps ?? []).map(st => "[" + (st.out_shape ?? []).join("×") + "]").join(" → ");
+            line(pDet, `${cp.name}: ${cp.total_flops} FLOPs · peak intermed ${cp.peak_intermediate_elements} elems${shapes ? " · " + shapes : ""}`);
+          }
+          if ((p.operands?.length ?? p.inputs?.length ?? 0) >= 3) {
+            line(pDet, "Associativity: (A @ B) @ C and A @ (B @ C) can have very different FLOPs, peak intermediate memory, and FP rounding.", "notice");
+          }
+        }
         if (call) {
+          btn(box, "Play full einsum", () => explainCall(call, i), "run-einsum");
           const alt = Lineage.inspect(s.trace, t.id, i, 512, {
             op_name: "einsum",
             inputs: p.inputs,
@@ -336,8 +519,11 @@
         }
       }
       const erfApprox = v => {
-        const s = v < 0 ? -1 : 1, ax = Math.abs(v), k = 1 / (1 + 0.3275911 * ax);
-        return s * (1 - (((((1.061405429 * k - 1.453152027) * k) + 1.421413741) * k - 0.284496736) * k + 0.254829592) * k * Math.exp(-ax * ax));
+        const s = v < 0 ? -1 : 1,
+          ax = Math.abs(v),
+          k = 1 / (1 + 0.3275911 * ax);
+        return s * (1 - (((((1.061405429 * k - 1.453152027) * k) + 1.421413741) * k - 0.284496736) * k +
+          0.254829592) * k * Math.exp(-ax * ax));
       };
       const fn = {
         relu: v => Math.max(0, v),
@@ -382,8 +568,15 @@
       }
       const paths = card(root, "PARENTS  /  " + dep.parents.length + " references");
       const list = line(paths, null, "steps");
-      dep.parents.forEach(p => tensorButton(list, p.id, p.i, p.role + " · " + (T[p.id].name || p.id) + "[" + p
-        .c + "] = " + format(p.value)));
+
+      function showParents(start = 0) {
+        list.replaceChildren();
+        if (start) btn(list, "Earlier", () => showParents(start - 64));
+        dep.parents.slice(start, start + 64).forEach(p => tensorButton(list, p.id, p.i, p.role + " · " +
+          (T[p.id].name || p.id) + "[" + p.c + "] = " + format(p.value)));
+        if (start + 64 < dep.parents.length) btn(list, "Later", () => showParents(start + 64));
+      }
+      showParents();
       const go = row(paths);
       let cursor = 0;
       const next = btn(go, "Find downstream", () => {
@@ -431,7 +624,7 @@
           }
         }
       }
-      if (op) line(memory, op.writes?.length ? "Write to " + op.writes.join(", ") : op.ir?.aliases.length ?
+      if (op) line(memory, op.writes?.length ? "Write to " + op.writes.join(", ") : op.ir?.aliases?.length ?
         "Shared allocation" : op.inputs.length ? "Distinct output storage" : "");
       const grad = card(root, "AUTOGRAD  /  " + (t.grad_fn ?? (t.requires_grad ? "leaf" : "tracking off")));
       if (t.grad_id) tensorButton(grad, t.grad_id, i, ".grad  " + fmt(G.value(T[t.grad_id], i)));
@@ -502,7 +695,7 @@
           const actions = row(item);
           btn(actions, "Inspect", () => select(id, i, true));
           if (sub.producer != null) btn(actions, "#" + sub.producer + " " + trace.ops[sub.producer].op_name,
-          () => jump(sub.producer, id, i));
+            () => jump(sub.producer, id, i));
           if (direction.value === "autograd") {
             line(item, sub.grad_fn ?? (sub.requires_grad ? "leaf" : "no gradient tracking"));
             if (sub.grad_id) tensorButton(item, sub.grad_id, i, ".grad " + fmt(G.value(T[sub.grad_id], i)));
@@ -545,16 +738,99 @@
       branch(panel, t.id, s.selection.i, t.name ?? "", true);
     }
 
+    function renderHardware() {
+      const root = $("tab-hardware");
+      if (!root) return;
+      root.replaceChildren();
+      const tr = s.trace ?? {};
+      const env = tr.environment ?? {};
+      const prof = tr.profiler ?? {};
+      const op = tr.ops?.[s.opIndex];
+
+      const rec = card(root, "EXECUTION TELEMETRY & PROFILER");
+      tagBadge(rec, "ACTUALLY RECORDED", "recorded");
+      line(rec, `PyTorch ${env.pytorch_version ?? "?"} · CUDA ${env.cuda_available ? (env.device_name || "available") : "not available"} · Capture ${tr.capture_mode ?? "full"}`);
+      if (env.capture_note) line(rec, env.capture_note, "notice");
+      const events = Array.isArray(prof) ? prof : (prof.events ?? []);
+      if (events.length) {
+        line(rec, `torch.profiler captured ${events.length} ATen/runtime events:`);
+        const list = line(rec, null, "steps");
+        for (const ev of events.slice(0, 40)) {
+          line(list, `${ev.name} · calls ${ev.count} · CPU ${ev.cpu_time_total_us ?? 0} us · CUDA ${ev.cuda_time_total_us ?? 0} us` + (ev.self_cpu_memory_bytes ? ` · mem ${ev.self_cpu_memory_bytes} B` : ""));
+        }
+      } else {
+        line(rec, "No torch.profiler events in this trace. Switch toolbar Capture dropdown to 'Mode: Profile' and re-run to record real CPU/CUDA event timings.", "notice");
+      }
+
+      const unobs = card(root, "HARDWARE OBSERVABILITY BOUNDARY");
+      tagBadge(unobs, "UNOBSERVABLE", "unobservable");
+      line(unobs, "Physical DRAM addresses, hardware L1/L2 cache line hits, warp instruction scheduling, and fused vendor kernel internal accumulators (cuBLAS/MKL) are not exposed by TorchDispatchMode alone.", "warning");
+
+      const sim = card(root, "CONCEPTUAL HARDWARE / TILED GRID");
+      tagBadge(sim, "EDUCATIONAL SIMULATION", "simulated");
+      if (!op) {
+        line(sim, "Select an operation to inspect its simulated parallel tile / SIMD grid.", "notice");
+        return;
+      }
+      const outT = tr.tensors?.[op.outputs?.[0]];
+      const nOut = Math.max(1, outT?.numel ?? 1);
+      const isContract = ["contract", "conv2d"].includes(op.ir?.kind);
+      const simKind = isContract ? "Tiled 2×2 thread-block MAC grid + warp tree reduction" : op.ir?.kind === "reduce" ? "Parallel tree-reduction lanes (log2 depth)" : "Data-parallel SIMD lane mapping";
+      line(sim, `${op.op_full} (${op.ir?.kind ?? "op"}) · ${simKind}`);
+      const tileRows = outT?.shape?.length >= 2 ? outT.shape[outT.shape.length - 2] : 1;
+      const tileCols = outT?.shape?.length >= 1 ? outT.shape[outT.shape.length - 1] : nOut;
+      const dispCols = Math.min(8, Math.max(1, tileCols)), dispRows = Math.min(4, Math.max(1, tileRows));
+      const grid = line(sim, null, "hw-grid");
+      grid.style.gridTemplateColumns = `repeat(${dispCols}, minmax(0, 1fr))`;
+      for (let r = 0; r < dispRows; r++) {
+        for (let c = 0; c < dispCols; c++) {
+          const flat = r * tileCols + c;
+          const isTileHi = Math.floor(r / 2) === 0 && Math.floor(c / 2) === 0 && isContract;
+          line(grid, `T(${Math.floor(r / 2)},${Math.floor(c / 2)}) #${flat}`, "hw-cell" + (isTileHi ? " tile-hi" : ""));
+        }
+      }
+    }
+
     function registry() {
       const root = $("tab-coverage");
       root.replaceChildren();
+      const modeRow = row(root);
+      btn(modeRow, "Trace Ops", () => { coverageSource = "trace"; registry(); }).classList.toggle("active", coverageSource === "trace");
+      btn(modeRow, "ATen Dispatcher Surface", async () => {
+        coverageSource = "aten";
+        if (!atenCatalog && !window.__PYTORCH_VIS_BOOTSTRAP__) {
+          try {
+            const res = await fetch("/api/coverage");
+            if (res.ok) atenCatalog = await res.json();
+          } catch {}
+        }
+        registry();
+      }).classList.toggle("active", coverageSource === "aten");
+
       const query = field(root, "Find operation ", "", "op-search", "search", 18);
       const list = line(root);
 
       function filter() {
         list.replaceChildren();
+        const q = query.value.toLowerCase();
+        if (coverageSource === "aten") {
+          if (!atenCatalog) {
+            line(list, window.__PYTORCH_VIS_BOOTSTRAP__ ? "Live server required for full PyTorch ATen dispatcher scan." : "Loading ATen dispatcher surface...", "notice");
+            return;
+          }
+          const sumBox = card(list, `ATEN SURFACE · ${atenCatalog.total_overloads} overloads (PyTorch ${atenCatalog.pytorch_version})`);
+          line(sumBox, Object.entries(atenCatalog.summary || {}).map(([k, v]) => `${k}: ${v}`).join(" · "));
+          let shown = 0;
+          for (const entry of atenCatalog.entries ?? []) {
+            if (q && !entry.operator.toLowerCase().includes(q) && !entry.status.toLowerCase().includes(q) && !entry.kind.toLowerCase().includes(q)) continue;
+            if (shown++ >= 120) { line(list, "Refine search query to inspect remaining matching overloads.", "notice"); break; }
+            const box = card(list, entry.operator);
+            line(box, `${entry.status} · ${entry.kind} (${entry.level}) · decomp=${entry.has_pytorch_decomp}`);
+          }
+          return;
+        }
         for (const entry of s.trace.coverage ?? []) {
-          if (!JSON.stringify(entry).toLowerCase().includes(query.value.toLowerCase())) continue;
+          if (!JSON.stringify(entry).toLowerCase().includes(q)) continue;
           const box = card(list, entry.operator + "  ×" + entry.count);
           line(box, entry.level + " · " + entry.kind + " · " + entry.dtype + " · " + entry.device + " · " + entry
             .layout);
@@ -571,6 +847,8 @@
 
     function refresh() {
       const t = s.trace.tensors[s.selection?.id];
+      if (s.activeTab === "hardware") renderHardware();
+      if (s.activeTab === "coverage") registry();
       if (!t) {
         $("tab-inspect").replaceChildren();
         $("tab-layout").replaceChildren();

@@ -22,8 +22,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--host", default="127.0.0.1", help="Server bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Server port (default: 8765)")
-    parser.add_argument("--no-browser", action="store_true", help="Do not automatically open a browser tab")
-    parser.add_argument("--export-html", type=pathlib.Path, help="Export trace to a standalone HTML file instead of serving")
+    parser.add_argument(
+        "--no-browser", action="store_true", help="Do not automatically open a browser tab"
+    )
+    parser.add_argument(
+        "--export-html",
+        type=pathlib.Path,
+        help="Export trace to a standalone HTML file instead of serving",
+    )
     args = parser.parse_args(argv)
 
     if args.script:
@@ -32,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Error: script not found: {script_path}", file=sys.stderr)
             return 1
         code = script_path.read_text(encoding="utf-8")
-        res = run_live_code(code)
+        res = run_live_code(code, capture_vjp=True)
         if not res.get("ok"):
             err = res.get("error", {})
             print(f"{err.get('type', 'Error')}: {err.get('message')}", file=sys.stderr)
@@ -40,6 +46,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.export_html:
             from . import export_html
+
             export_html(res["trace"], args.export_html, code=code)
             print(f"Exported standalone 3D trace to {args.export_html}")
             return 0

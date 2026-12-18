@@ -56,7 +56,7 @@
 
       float diff = max(dot(n, lightDir), 0.0);
       float rim = max(dot(n, rimDir), 0.0) * 0.22;
-      float shade = 0.42 + 0.58 * diff + rim;
+      float shade = 0.52 + 0.48 * diff + rim;
 
       // Pixel-art bevel border on cube edges
       vec3 ap = abs(vLocal);
@@ -69,8 +69,9 @@
 
       vec3 col = vColor * shade;
       // Bright pixel-art highlight rim + active op glow
-      col = mix(col * 0.62, col + vec3(0.28), edgeBoost);
-      col = mix(col, vec3(0.95, 0.98, 1.0), vHighlight * 0.65);
+      col = mix(col * 0.85, col + vec3(0.36), edgeBoost);
+      col += vHighlight*(1.0-smoothstep(0.04,0.075,edgeDist))*vec3(0.85,0.86,0.42);
+      col = mix(col, vec3(0.95, 0.98, 1.0), vHighlight * 0.30);
 
       outColor = vec4(col, vAlpha);
     }
@@ -98,7 +99,7 @@
   `;
 
   // Unit cube [-0.46, 0.46]^3 for crisp pixel separation
-  const S = 0.46;
+  const S = 0.48;
   const CUBE_VERTS = new Float32Array([
     // +X
     S,-S,-S,  1,0,0,   S, S,-S,  1,0,0,   S, S, S,  1,0,0,
@@ -328,14 +329,14 @@
 
     _initCamera() {
       this.cam = {
-        yaw: 0.42,
-        pitch: 0.45,
+        yaw: 0.25,
+        pitch: 0.28,
         dist: 17.5,
         target: [0, 0, 0],
         targetGoal: [0, 0, 0],
         distGoal: 17.5,
-        yawGoal: 0.42,
-        pitchGoal: 0.45,
+        yawGoal: 0.25,
+        pitchGoal: 0.28,
       };
     }
 
@@ -374,9 +375,25 @@
       const cx = (minX + maxX) * 0.5;
       const cy = (minY + maxY) * 0.5;
       const cz = (minZ + maxZ) * 0.5;
-      const radius = Math.max(2.5, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5);
-      this.cam.targetGoal = [cx, cy, cz];
-      this.cam.distGoal = Math.max(7.5, radius * 2.85 * Math.max(1, this.canvas.clientHeight / Math.max(1,this.canvas.clientWidth)));
+      // Solve the projected bounds of each cuboid in the current camera basis.
+      // The depth of a corner changes its projected size in perspective mode.
+      const w=Math.max(1,this.canvas.clientWidth),h=Math.max(1,this.canvas.clientHeight);
+      const yaw=this.cam.yawGoal,pitch=this.cam.pitchGoal;
+      const sy=Math.sin(yaw),cyaw=Math.cos(yaw),sp=Math.sin(pitch),cp=Math.cos(pitch);
+      const f = h / (this.ortho ? .9 : 2*Math.tan(Math.PI/8));
+      let dist=5.5;
+      for(const box of boxes.length?boxes:[{min:[minX,minY,minZ],max:[maxX,maxY,maxZ]}]){
+        for(const px of [box.min[0],box.max[0]])for(const py of [box.min[1],box.max[1]])
+          for(const pz of [box.min[2],box.max[2]]){
+            const x=px-cx,y=py-cy-.45,z=pz-cz;
+            const dx=x*cyaw-z*sy,depth=x*sy+z*cyaw,dy=y*cp-depth*sp;
+            const near=this.ortho?0:depth*cp+y*sp;
+            const halfH=Math.max(h*.21,h*.5-(dy>0?75:42));
+            dist=Math.max(dist,near+f*Math.max(Math.abs(dx)/(.43*w),Math.abs(dy)/halfH));
+          }
+      }
+      this.cam.targetGoal=[cx,cy+.45,cz];
+      this.cam.distGoal=dist;
     }
 
     _bindControls() {
@@ -498,7 +515,9 @@
         }
       }
 
-      if (bestIdx !== this.hoveredIdx) {
+      const hoverKey=bestIdx<0?null:insts[bestIdx].tensorId+":"+insts[bestIdx].flatIdx;
+      if (bestIdx !== this.hoveredIdx || this.hoverKey!==hoverKey) {
+        this.hoverKey=hoverKey;
         this.hoveredIdx = bestIdx;
         this.onHoverVoxel(bestIdx >= 0 ? insts[bestIdx] : null);
       }
@@ -514,7 +533,9 @@
       if (pw <= 0 || ph <= 0) return;
 
       // Smooth camera damping (snappy ~25% per frame)
-      const damp = 0.24;
+      const nowMs=performance.now();
+      const damp=1-Math.exp(-.014*(nowMs-(this.lastDamping??nowMs-16)));
+      this.lastDamping=nowMs;
       this.cam.yaw += (this.cam.yawGoal - this.cam.yaw) * damp;
       this.cam.pitch += (this.cam.pitchGoal - this.cam.pitch) * damp;
       this.cam.dist += (this.cam.distGoal - this.cam.dist) * damp;
@@ -617,7 +638,7 @@
         const a = beam.from, dest = beam.to, via = beam.via;
         let prev = a, prevSeg = a;
         if (via) {
-          const segs = 6;
+          const segs = 24;
           for (let s = 1; s <= segs; s++) {
             const u = s / segs, v = 1 - u;
             const pt = [
@@ -773,16 +794,16 @@
           const v = insts[i];
           const isBadge = Boolean(v.badge || v.showText);
           if (!drawRegular && !isBadge) continue;
-          if ((v.alpha ?? 1) < 0.45 && !isBadge) continue;
+          if(v.pending || (v.alpha??1)<.34&&!isBadge) continue;
           if (v.ghost && !isBadge) continue;
           const p = projectPoint(v.pos, vp, cw, ch);
           if (!p) continue;
-          const approxSize = (ch * .9 / Math.max(this.ortho ? this.cam.dist : p.w, 1)) * (v.scale[0] ?? 1);
+          const approxSize = (ch * 1.08 / Math.max(this.ortho ? this.cam.dist : p.w, 1)) * (v.scale[0] ?? 1);
           if (approxSize < (isBadge ? 6 : 16)) continue;
           projected.push({ v, p, rad: approxSize * 0.42, isBadge });
         }
         projected.sort((a, b) => (a.isBadge - b.isBadge) || (a.p.depth - b.p.depth));
-        const placed = [];
+        const placed = [],badges=[];
         for (const item of projected) {
           const { v, p, rad, isBadge } = item;
           if (!isBadge) {
@@ -797,11 +818,18 @@
             placed.push({ x: p.x, y: p.y, rad });
           }
 
-          const txt = v.badge ?? v.text ?? "?";
-          if (!isBadge && txt.length * 6 > rad * 2.4) continue;
+          let txt = v.badge ?? v.text ?? "?";
+          if(!isBadge&&txt.length*6>rad*2.7&&typeof v.value==="number"&&!Number.isInteger(v.value)){
+            txt=String(+v.value.toPrecision(2));
+          }
+          ctx.font=isBadge?'bold 12px Consolas, monospace':'bold 11px Consolas, monospace';
+          if(isBadge&&v.alpha<.30)continue;
+          if (!isBadge && txt.length * 6.4 > rad * 2.7) continue;
           if (isBadge) {
             const bw = ctx.measureText(txt).width + 10;
-            const bh = 15;
+            const bh = 19;
+            if(badges.some(c=>Math.abs(c.x-p.x)<(c.w+bw)/2+1&&Math.abs(c.y-p.y)<bh+2))continue;
+            badges.push({x:p.x,y:p.y,w:bw});
             const [cr, cg, cb] = v.color || [1, 0.75, 0.2];
             ctx.fillStyle = "rgba(9, 12, 20, 0.92)";
             ctx.fillRect(Math.round(p.x - bw * 0.5), Math.round(p.y - bh * 0.5), bw, bh);
@@ -863,14 +891,14 @@
           const topAnchor = [box.center[0], box.max[1] + 0.55, box.center[2]];
           const p = projectPoint(topAnchor, vp, cw, ch);
           if (!p) continue;
-          const title = box.label || "tensor";
+          const title = (box.label || "tensor").slice(0,25);
           const sub = box.sublabel || "";
           const w1 = ctx.measureText(title).width;
           const w2 = sub ? ctx.measureText(sub).width : 0;
           const bw = Math.max(w1, w2) + 14;
           const bh = sub ? 30 : 18;
-          const bx = Math.round(p.x - bw * 0.5);
-          const by = Math.round(p.y - bh);
+          const bx = Math.max(2,Math.min(cw-bw-2,Math.round(p.x - bw * 0.5)));
+          const by = Math.max(2,Math.round(p.y - bh));
 
           const [r, g, b] = box.color || [0.22, 0.96, 1.0];
           const hex = `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
@@ -882,11 +910,11 @@
           ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
 
           ctx.fillStyle = hex;
-          ctx.fillText(title, p.x, by + 9);
+          ctx.fillText(title, bx+bw/2, by + 9);
           if (sub) {
             ctx.fillStyle = "#b8c7e0";
             ctx.font = '10px "Courier New", Consolas, monospace';
-            ctx.fillText(sub, p.x, by + 22);
+            ctx.fillText(sub, bx+bw/2, by + 22);
             ctx.font = 'bold 11px "Courier New", Consolas, monospace';
           }
         }

@@ -110,6 +110,19 @@ def test_ide_and_snapshot(url, tmp_path):
         )
         page.click("[data-tab=graph]")
         page.wait_for_selector(".branch .branch")
+        page.select_option("#preset-select", "einsum")
+        page.wait_for_function(
+            "document.querySelector('#tensor-select').innerText.includes('chain')"
+        )
+        page.select_option(
+            "#tensor-select", index=page.locator("#tensor-select option").count() - 1
+        )
+        page.click("#run-einsum")
+        page.wait_for_selector("#close-contraction")
+        assert "einsum" in page.inner_text("#stat-op")
+        page.click("#term-next")
+        page.wait_for_function("document.getElementById('math-step').textContent.includes(' / 12')")
+        page.click("#close-contraction")
         page.goto(static.as_uri())
         page.wait_for_selector(".op-pill.active")
         assert "CONTRACTION" in page.inner_text("#tab-inspect")
